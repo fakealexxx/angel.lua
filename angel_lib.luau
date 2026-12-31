@@ -1415,7 +1415,7 @@ end
 local function attachColor(section, item, options)
 	local win = section.Window
 	local color = {
-		Value = options.Default or Color3.new(1, 1, 1), Alpha = options.Alpha or 0, Animation = "None",
+		Value = options.Default or Color3.new(1, 1, 1), Alpha = options.Alpha or 0,
 		Callback = options.Callback, Flag = options.Flag,
 	}
 	local swatch = new("TextButton", {
@@ -2601,13 +2601,11 @@ function Window:_buildKeybindMenu()
 end
 
 function Window:_buildPicker()
-	local pad, gap = Metrics.Pad, Metrics.Gap
+	local pad = Metrics.Pad
 	local width = 216
 	local svW, svH, barW = width - pad * 3 - 12, 168, 12
 	local alphaY = pad + svH + pad
-	local labelY = alphaY + barW + pad
-	local inputY = labelY + Metrics.Row + gap
-	local frame, body, controls = self:_popupFrame(width, inputY + Metrics.InputH + pad)
+	local frame, body, controls = self:_popupFrame(width, alphaY + barW + pad)
 	local picker = { Frame = frame, Fader = newFader(frame), Target = nil, H = 0, S = 0, V = 1, Alpha = 0, Dragging = false }
 
 	local sv = new("Frame", { BackgroundTransparency = 0, Position = Offset(pad + 1, pad + 1), Size = Offset(svW - 2, svH - 2), Radius = Metrics.Radius, Border = "Outline" }, body)
@@ -2656,9 +2654,7 @@ function Window:_buildPicker()
 	new("UIGradient", { Transparency = NumberSequence.new(0, 1) }, alphaFill)
 	local alphaKnob = ringKnob(alphaBar)
 
-	label(body, { Text = "Animations", X = pad, Y = labelY })
-	local holder = new("Frame", { Position = Offset(pad, inputY), Size = Offset(width - pad * 2, Metrics.InputH) }, body)
-	for _, control in { sv, hue, alphaBar, holder } do table.insert(controls, control) end
+	for _, control in { sv, hue, alphaBar } do table.insert(controls, control) end
 
 	local function paint()
 		local color = Color3.fromHSV(picker.H, picker.S, picker.V)
@@ -2685,7 +2681,6 @@ function Window:_buildPicker()
 		if s > 0 and v > 0 then picker.H = h end
 		picker.S, picker.V, picker.Alpha = s, v, target.Alpha or 0
 		paint()
-		if picker.Animation then picker.Animation:Set(target.Animation or "None", true) end
 	end
 
 	-- Each hit area overhangs its control so knobs resting on an edge can still be grabbed.
@@ -2713,13 +2708,6 @@ function Window:_buildPicker()
 	end)
 
 	self.Picker = picker
-	picker.Animation = buildDropdown(self, holder, {
-		Options = { "None", "Rainbow", "Pulse" }, Default = "None", MaxRows = 3,
-		Callback = function(value)
-			if picker.Target then picker.Target.Animation = value end
-		end,
-	})
-	picker.OnClose = function() picker.Animation:Toggle(false) end
 end
 
 function Window:_buildSearch()
@@ -2976,6 +2964,7 @@ function Window:SaveConfig(name)
 		ConfigMemory[name] = json
 	end
 	self.LastConfig = name
+	if self.ConfigsRefresh then self.ConfigsRefresh() end
 	return true
 end
 
@@ -3049,9 +3038,16 @@ function Window:BuildSettings(tab)
 	local nameBox = profiles:Textbox({ Placeholder = "Config name", NoSave = true })
 	local function refreshList()
 		local names = self:ListConfigs()
+		-- Some executors cache listfiles, so a freshly saved config may lag behind.
+		local last = self.LastConfig
+		if last and not table.find(names, last) then
+			table.insert(names, last)
+			table.sort(names)
+		end
 		listbox:SetOptions(names)
 		autoloadList:SetOptions(names)
 	end
+	self.ConfigsRefresh = refreshList
 	profiles:Button({ Name = "Create", Callback = function()
 		local name = safeName(nameBox.Instance.Text)
 		if not name then self:Notify({ Text = "Enter a valid config name first." }); return end
@@ -3354,7 +3350,7 @@ function Angel.new(options)
 	-- Corner controls: bare icons for search, settings and config save.
 	local function cornerButton(xOff, iconName, onClick)
 		local button = new("TextButton", {
-			Position = Dim2(1, -Metrics.Pad - xOff, 0, Metrics.Pad), AnchorPoint = Vec2(1, 0),
+			Position = Dim2(1, -Metrics.Pad - xOff, 0, Metrics.Pad - 3), AnchorPoint = Vec2(1, 0),
 			Size = Offset(22, 22), Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0, Bg = "Background", ZIndex = 6,
 		}, root)
 		interactive(button, "Background", "HoveredElement")
@@ -3475,11 +3471,8 @@ function Angel.new(options)
 		end
 	end))
 
-	local clock, colorClock, frames, statClock = 0, 0, 0, 0
+	local frames, statClock = 0, 0
 	local function perFrame(dt)
-		-- Wrapped so float precision never degrades in long sessions.
-		clock = (clock + dt) % 3600
-		colorClock += dt
 		frames += 1
 		statClock += dt
 		if statClock >= 0.5 then
@@ -3506,18 +3499,6 @@ function Angel.new(options)
 		if win.Search.Dirty then
 			win.Search.Dirty = false
 			win.Search.Sync()
-		end
-		if colorClock >= 1 / 30 then
-			colorClock = 0
-			for _, color in win.Colors do
-				if color.Animation == "Rainbow" then
-					local _, s, v = color.Value:ToHSV()
-					color:Set(Color3.fromHSV((clock * 0.25) % 1, math.max(s, 0.5), math.max(v, 0.6)))
-				elseif color.Animation == "Pulse" then
-					local h, s = color.Value:ToHSV()
-					color:Set(Color3.fromHSV(h, s, 0.65 + math.sin(clock * 4) * 0.35))
-				end
-			end
 		end
 	end
 	Jobs[perFrame] = true
