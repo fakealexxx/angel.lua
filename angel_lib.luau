@@ -47,14 +47,14 @@ local Metrics = {
 }
 
 local SIDEBAR_SCROLL_Y = 44
-local ACCOUNT_H, SEARCH_SIZE = 34, 26
+local ACCOUNT_H, SEARCH_SIZE = 36, 26
 
 local Themes = {
-	-- Pure grayscale: every channel equal, only white is used as the accent.
+	-- Black and white: black surfaces, white text/accent, neutral gray only for thin outlines.
 	Graphite = {
-		Background = RGB(30, 30, 30), Tab = RGB(40, 40, 40), Outline = RGB(60, 60, 60), Inline = RGB(44, 44, 44),
-		Text = RGB(240, 240, 240), InactiveText = RGB(132, 132, 132), Accent = RGB(255, 255, 255), Element = RGB(46, 46, 46),
-		Gradient = RGB(190, 190, 190), Shadow = RGB(0, 0, 0), HoveredElement = RGB(70, 70, 70),
+		Background = RGB(0, 0, 0), Tab = RGB(8, 8, 8), Outline = RGB(82, 82, 82), Inline = RGB(16, 16, 16),
+		Text = RGB(250, 250, 250), InactiveText = RGB(150, 150, 150), Accent = RGB(255, 255, 255), Element = RGB(22, 22, 22),
+		Gradient = RGB(205, 205, 205), Shadow = RGB(0, 0, 0), HoveredElement = RGB(46, 46, 46),
 	},
 }
 local Current = Themes.Graphite
@@ -67,12 +67,12 @@ local BodyWeight = Enum.FontWeight.SemiBold
 -------------------------------------------------------------------------------
 
 local Presets = {
-	Fast = { W = 42, Z = 1 },      -- hover and colour feedback
-	Knob = { W = 44, Z = 0.86 },   -- toggles and slider knobs
-	Follow = { W = 34, Z = 1 },    -- things attached to the pointer
-	Smooth = { W = 26, Z = 1 },    -- layout and popups
-	Soft = { W = 19, Z = 1 },      -- page transitions, theme morphs
-	Settle = { W = 24, Z = 0.8 },  -- small overshoot for reflow
+	Fast = { W = 60, Z = 1 },      -- hover and colour feedback
+	Knob = { W = 58, Z = 0.9 },    -- toggles and slider knobs
+	Follow = { W = 95, Z = 1 },    -- things attached to the pointer (window drag, sliders)
+	Smooth = { W = 42, Z = 1 },    -- layout and popups
+	Soft = { W = 32, Z = 1 },      -- page transitions, scrolls
+	Settle = { W = 40, Z = 0.9 },  -- reflow with a small overshoot
 }
 
 local Active, Tracks, Jobs = {}, {}, {}
@@ -1612,7 +1612,7 @@ end
 
 function Section:Divider()
 	local item = self:_item(Metrics.DividerH, "Divider", nil, false)
-	new("Frame", { Bg = "Element", Position = Offset(1, 1), Size = Dim2(1, -2, 1, -2), Radius = FULL, Border = "Outline" }, item.Frame)
+	new("Frame", { Bg = "Outline", Position = Offset(0, floor(Metrics.DividerH / 2)), Size = Dim2(1, 0, 0, 1) }, item.Frame)
 	return item
 end
 
@@ -2856,7 +2856,7 @@ function Window:_buildSearch()
 	local field = new("Frame", { Bg = "Inline", Position = Offset(pad * 2 + 1, 43), Size = Offset(width - pad * 4 - 2, 34), Radius = Metrics.PillRadius, Border = "Outline" }, modal)
 	makeIcon(field, "search", 14, "InactiveText", "Inline", { Position = Offset(10, 10) })
 	local box = new("TextBox", {
-		Fg = "Text", PlaceholderText = "Type to search...", Position = Offset(34, capOffset(34, 13)), Size = Dim2(1, -45, 0, 20), ClearTextOnFocus = false,
+		Fg = "Text", Position = Offset(34, capOffset(34, 13)), Size = Dim2(1, -45, 0, 20), ClearTextOnFocus = false,
 	}, field)
 	bind(box, "PlaceholderColor3", "InactiveText")
 	local results = new("ScrollingFrame", {
@@ -2940,7 +2940,7 @@ function Window:_buildSearch()
 				row = makeRow(entry, data[2], data[3], y)
 				search.Rows[entry] = row
 				fresh += 1
-				self:After(math.min(fresh, 8) * 0.025, function()
+				self:After(math.min(fresh, 6) * 0.012, function()
 					if row.Retired then return end
 					animate(row.Frame, "Position", Offset(0, row.Y), "Smooth")
 					animate(row.Bar, "BackgroundTransparency", 0, "Smooth")
@@ -2979,6 +2979,10 @@ function Window:OpenSearch()
 	search.Modal.Position = self:_modalPosition(10)
 	animate(search.Modal, "Position", self:_modalPosition(0), "Smooth")
 	search.Fader:Show()
+	-- Start with a clean, empty field every time the search opens.
+	search.Box.Text = ""
+	search.Dirty = false
+	search.Sync()
 	search.Box:CaptureFocus()
 end
 
@@ -3010,6 +3014,7 @@ function Window:SetVisible(visible)
 		})
 		self.Fader:Show()
 	else
+		cancelDrags()
 		animate(self.Scale, "Scale", 0.97, "Fast")
 		self.Fader:Hide()
 	end
@@ -3342,7 +3347,8 @@ function Window:_buildWatermark(options)
 	end
 	self.Watermark = frame
 	self.WatermarkLayout = layout
-	self:_makeDraggable(frame, frame)
+	-- Only movable while the menu is open; when it is closed the watermark stays put.
+	self:_makeDraggable(frame, frame, function() return self.Visible end)
 end
 
 function Window:_buildHotkeys()
@@ -3354,7 +3360,8 @@ function Window:_buildHotkeys()
 	text:GetPropertyChangedSignal("TextBounds"):Connect(fit)
 	fit()
 	self.Hotkeys = holder
-	self:_makeDraggable(head, holder)
+	-- Only movable while the menu is open; when it is closed the hotkey list stays put.
+	self:_makeDraggable(head, holder, function() return self.Visible end)
 end
 
 -- Everything anchored to the screen is placed at whole pixels, the main defence against blurry text.
@@ -3456,29 +3463,25 @@ function Angel.new(options)
 	local player = Players.LocalPlayer
 	local sidebar = new("Frame", { Size = Dim2(0, Metrics.SidebarW, 1, 0) }, root)
 	win.Sidebar = sidebar
-	makeIcon(sidebar, "logo", 20, "Accent", "Background", { Position = Offset(Metrics.Pad * 2, 15) })
-	label(sidebar, { Text = win.Title, TextSize = 16, X = 51, Y = 11, RowH = 28, W = 85 })
+	label(sidebar, { Text = win.Title, TextSize = 16, X = Metrics.Pad + 3, Y = 11, RowH = 28, W = Metrics.TabW - 6, Truncate = Enum.TextTruncate.AtEnd })
 	win.SidebarScroll = new("ScrollingFrame", {
 		Name = "Tabs", Position = Offset(0, SIDEBAR_SCROLL_Y), Size = Dim2(1, 0, 1, -(SIDEBAR_SCROLL_Y + Metrics.Pad + ACCOUNT_H + 6)),
 		ScrollBarThickness = 0, CanvasSize = Offset(0, 0), ScrollingEnabled = true, ClipsDescendants = true,
 	}, sidebar)
 	win.Indicator = new("Frame", { Bg = "Inline", Size = Offset(Metrics.TabW - 2, Metrics.TabH - 2), Radius = Metrics.PillRadius, Border = "Outline", Visible = false }, win.SidebarScroll)
 
-	-- Account card, bottom-left: circular avatar, Roblox nickname and the plan name.
+	-- Account display, bottom-left: plain avatar + nickname + plan text, no button chrome.
 	local account = new("TextButton", {
 		Name = "Account", Position = Dim2(0, Metrics.Pad, 1, -(Metrics.Pad + ACCOUNT_H)), Size = Offset(Metrics.TabW, ACCOUNT_H),
-		Radius = Metrics.FloatRadius, Border = "Outline", BackgroundTransparency = 0,
+		BackgroundTransparency = 1,
 	}, sidebar)
-	interactive(account, "Inline", "HoveredElement", "Inline")
-	addGradient(account)
 	win.AccountButton = account
 	local avatar = new("ImageLabel", {
-		Name = "Avatar", Size = Offset(22, 22), Position = Offset(6, 6), Radius = FULL, BackgroundTransparency = 0, Bg = "Element",
+		Name = "Avatar", Size = Offset(24, 24), Position = Offset(0, (ACCOUNT_H - 24) / 2), Radius = FULL, BackgroundTransparency = 0, Bg = "Element",
 		ScaleType = Enum.ScaleType.Crop, Image = ("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150"):format(player.UserId),
 	}, account)
-	label(account, { Text = player.DisplayName, TextSize = 11, X = 33, Y = 2, RowH = 14, Right = 16, Truncate = Enum.TextTruncate.AtEnd })
-	label(account, { Fg = "Accent", Text = "Lifetime", TextSize = 9, X = 33, Y = 16, RowH = 12, Right = 16 })
-	makeIcon(account, "chevron-right", 12, "InactiveText", "Inline", { AnchorPoint = Vec2(1, 0.5), Position = Dim2(1, -5, 0.5, 0) })
+	label(account, { Text = player.DisplayName, TextSize = 12, X = 32, Y = 3, RowH = 16, Right = 2, Truncate = Enum.TextTruncate.AtEnd })
+	label(account, { Fg = "InactiveText", Text = "Lifetime", TextSize = 10, X = 32, Y = 19, RowH = 14, Right = 2 })
 
 	new("Frame", { Bg = "Outline", Position = Offset(Metrics.SidebarW, 0), Size = Dim2(0, 1, 1, 0) }, root)
 	local content = new("Frame", { Bg = "Tab", Position = Offset(Metrics.ContentX, 0), Size = Dim2(1, -Metrics.ContentX, 1, 0), Radius = Metrics.WindowRadius }, root)
@@ -3488,16 +3491,18 @@ function Angel.new(options)
 	}, content)
 	win.Veil = new("Frame", { Bg = "Tab", BackgroundTransparency = 1, Size = Dim2(1, 0, 1, 0), ZIndex = 5 }, win.Pages)
 
-	-- Search is a round magnifier button in the top-right corner of the window.
+	-- Search is a white circular magnifier button in the top-right corner of the window.
+	-- Parented to the content frame and drawn above the pages so the corner is always clickable.
 	local searchButton = new("TextButton", {
 		Name = "SearchButton", Position = Dim2(1, -(Metrics.Pad + SEARCH_SIZE), Metrics.Pad), Size = Offset(SEARCH_SIZE, SEARCH_SIZE),
-		Radius = FULL, Border = "Outline", BackgroundTransparency = 0, ZIndex = 8,
-	}, root)
-	interactive(searchButton, "Element", "HoveredElement", "Inline")
+		Radius = FULL, Border = "Accent", BackgroundTransparency = 0, ZIndex = 20,
+	}, content)
+	interactive(searchButton, "Accent", "Text", "InactiveText")
 	addGradient(searchButton)
 	win.SearchButton = searchButton
-	makeIcon(searchButton, "search", 14, "Text", "Element", { Position = Offset(6, 6) })
+	makeIcon(searchButton, "search", 14, "Background", "Accent", { Position = Offset(6, 6) })
 	searchButton.MouseButton1Click:Connect(function() win:OpenSearch() end)
+	searchButton.Active = true
 
 	win.DragLayer = new("Frame", { Name = "Drag", Size = Dim2(1, 0, 1, 0), ZIndex = 30 }, screen)
 	win.Popups = new("Frame", { Name = "Popups", Size = Dim2(1, 0, 1, 0), ZIndex = 40 }, screen)
