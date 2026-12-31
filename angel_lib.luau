@@ -2,6 +2,7 @@ local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local HttpService = game:GetService("HttpService")
+local ContentProvider = game:GetService("ContentProvider")
 local Vec2, Dim2 = Vector2.new, UDim2.new
 local Offset = UDim2.fromOffset
 local RGB = Color3.fromRGB
@@ -13,7 +14,7 @@ local Metrics = {
 	Radius = 3, SmallRadius = 2, CardRadius = 4, PillRadius = 5, PopupRadius = 5, FloatRadius = 6, WindowRadius = 6,
 	WindowW = 586, WindowH = 466, MinWindowW = 520, MinWindowH = 380, SidebarW = 141, ContentX = 142, ColumnW = 207,
 	TabW = 121, TabH = 28, TabPitch = 32, CategoryToTab = 25, TabToCategory = 25, FirstCategory = 56,
-	Row = 16, HeaderH = 24, HeaderDescH = 40, ProfileH = 46,
+	Row = 16, HeaderH = 24, HeaderDescH = 40, ProfileH = 46, HeaderY = 38,
 	DividerH = 9, SliderH = 33, DropdownH = 47, InputH = 26, ButtonH = 28, ListRowH = 24,
 	ToggleW = 28, ToggleH = 16, ToggleKnob = 10, Knob = 11, PickerKnob = 8, TrackH = 9, TrackY = 24, TrackInset = 5,
 	ChipH = 16, ValueChipH = 17, Swatch = 14, ChipGap = 2,
@@ -2974,6 +2975,7 @@ function Window:SaveConfig(name)
 	else
 		ConfigMemory[name] = json
 	end
+	self.LastConfig = name
 	return true
 end
 
@@ -2986,7 +2988,7 @@ function Window:LoadConfig(name)
 	else
 		json = ConfigMemory[name]
 	end
-	if json then self:_deserialize(json); return true end
+	if json then self:_deserialize(json); self.LastConfig = name; return true end
 	return false
 end
 
@@ -3020,50 +3022,12 @@ local function writeAutoload(name)
 	end
 end
 
-function Window:_buildSaveMenu()
-	local pad, gap, rowH = Metrics.Pad, Metrics.Gap, Metrics.InputH
-	local width = 216
-	local y0, y1 = pad + 18 + gap, pad + 18 + gap + rowH + gap
-	local frame, body, controls = self:_popupFrame(width, y1 + rowH + pad)
-	label(body, { Text = "Save Config", TextSize = 13, Weight = Enum.FontWeight.SemiBold, X = pad, Y = pad - 2, RowH = 18 })
-	local field = new("Frame", { Bg = "Element", Position = Offset(pad + 1, y0 + 1), Size = Dim2(1, -pad * 2 - 2, 0, rowH - 2), Radius = Metrics.Radius, Border = "Outline" }, body)
-	addGradient(field)
-	local box = new("TextBox", {
-		Fg = "Text", PlaceholderText = "Config name", TextSize = 13,
-		Position = Offset(7, capOffset(rowH - 2, 13)), Size = Dim2(1, -14, 0, 18), ClearTextOnFocus = false,
-	}, field)
-	bind(box, "PlaceholderColor3", "InactiveText")
-	local save = new("TextButton", {
-		Position = Offset(pad + 1, y1 + 1), Size = Dim2(1, -pad * 2 - 2, 0, rowH - 2),
-		Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0,
-	}, body)
-	interactive(save, "Element")
-	addGradient(save)
-	centeredLabel(save, width - pad * 2, { Text = "Save", TextSize = 13, RowH = rowH - 2 })
-	table.insert(controls, field)
-	table.insert(controls, save)
-	local menu = { Frame = frame, Fader = newFader(frame), Box = box }
-	save.MouseButton1Click:Connect(function()
-		local name = safeName(box.Text)
-		if not name then
-			self:Notify({ Text = "Enter a valid config name first." })
-			return
-		end
-		self:SaveConfig(name)
+-- Quick save: writes into the last used config, or creates "autosave" when there was none.
+function Window:QuickSave()
+	local name = self.LastConfig
+	if not name or not table.find(self:ListConfigs(), name) then name = "autosave" end
+	if self:SaveConfig(name) then
 		self:Notify(('Saved "%s".'):format(name))
-		self:ClosePopup()
-	end)
-	self.SaveMenu = menu
-end
-
--- Quick config save, reachable from the corner icon on every tab.
-function Window:OpenSave(button)
-	local menu = self.SaveMenu
-	local p, s = button.AbsolutePosition, button.AbsoluteSize
-	local point = Vec2(p.X + s.X - menu.Frame.Size.X.Offset, p.Y + s.Y + Metrics.Gap)
-	if self:_openPopup(menu, button, point) then
-		menu.Box.Text = ""
-		menu.Box:CaptureFocus()
 	end
 end
 
@@ -3329,16 +3293,43 @@ function Angel.new(options)
 		Position = Dim2(0, Metrics.Pad, 1, -(Metrics.Pad + Metrics.ProfileH)),
 		Size = Offset(Metrics.SidebarW - Metrics.Pad * 2, Metrics.ProfileH),
 	}, sidebar)
-	local avatar = new("ImageLabel", {
-		Bg = "Inline", Position = Offset(0, 8), Size = Offset(30, 30), Radius = FULL, Border = "Outline",
-		-- The plain CDN URL loads on every client and executor; the async API below refines it when available.
-		Image = string.format("https://www.roblox.com/headshot-thumbnail/image?userId=%d&width=150&height=150&format=png", Players.LocalPlayer.UserId),
-	}, profile)
+	-- Avatar: sources are tried in order until one actually loads; a procedural glyph is the last resort.
+	local player = Players.LocalPlayer
+	local avatar = new("ImageLabel", { Bg = "Inline", Position = Offset(0, 8), Size = Offset(30, 30), Radius = FULL, Border = "Outline" }, profile)
+	local avatarFallback = makeIcon(profile, "user", 16, "Text", "Inline", { Position = Offset(7, 15) })
+	avatarFallback.Root.Visible = false
+	local avatarSources = {
+		function() return string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", player.UserId) end,
+		function() return Players:GetUserThumbnailAsync(player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size420x420) end,
+		function()
+			local req = (syn and syn.request) or (fluxus and fluxus.request) or http_request or request
+			if type(req) ~= "function" then return nil end
+			local ok, res = pcall(req, {
+				Url = string.format("https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=%d&size=150x150&format=Png&isCircular=false", player.UserId),
+				Method = "GET",
+			})
+			if not ok or not res or not res.Success then return nil end
+			local decoded = HttpService:JSONDecode(res.Body)
+			if decoded and decoded.data and decoded.data[1] then return decoded.data[1].imageUrl end
+			return nil
+		end,
+	}
 	task.spawn(function()
-		local ok, content = pcall(function()
-			return Players:GetUserThumbnailAsync(Players.LocalPlayer.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size420x420)
-		end)
-		if ok and type(content) == "string" and content ~= "" and avatar.Parent then avatar.Image = content end
+		for _, source in avatarSources do
+			local ok, url = pcall(source)
+			if ok and type(url) == "string" and #url > 0 and avatar.Parent then
+				avatar.Image = url
+				local loaded = false
+				pcall(function()
+					ContentProvider:PreloadAsync({ avatar }, function(_, status)
+						loaded = status ~= Enum.AssetFetchStatus.Failure
+					end)
+				end)
+				if loaded then return end
+			end
+		end
+		avatar.ImageTransparency = 1
+		avatarFallback.Root.Visible = true
 	end)
 	label(profile, {
 		Text = Players.LocalPlayer.DisplayName, TextSize = 12, Weight = Enum.FontWeight.SemiBold,
@@ -3353,8 +3344,10 @@ function Angel.new(options)
 	new("Frame", { Bg = "Outline", Position = Offset(Metrics.SidebarW, 0), Size = Dim2(0, 1, 1, 0) }, root)
 	local content = new("Frame", { Bg = "Tab", Position = Offset(Metrics.ContentX, 0), Size = Dim2(1, -Metrics.ContentX, 1, 0), Radius = Metrics.WindowRadius }, root)
 	new("Frame", { Name = "CornerPatch", Bg = "Tab", Size = Dim2(0, 12, 1, 0) }, content)
+	-- The header strip keeps the corner icons clear of the page content.
+	new("Frame", { Bg = "Outline", Position = Offset(0, 33), Size = Dim2(1, 0, 0, 1) }, content)
 	win.Pages = new("Frame", {
-		Name = "Pages", Position = Offset(0, Metrics.Pad), Size = Dim2(1, 0, 1, -Metrics.Pad * 2), ClipsDescendants = true,
+		Name = "Pages", Position = Offset(0, Metrics.HeaderY), Size = Dim2(1, 0, 1, -Metrics.HeaderY - Metrics.Pad), ClipsDescendants = true,
 	}, content)
 	win.Veil = new("Frame", { Bg = "Tab", BackgroundTransparency = 1, Size = Dim2(1, 0, 1, 0), ZIndex = 5 }, win.Pages)
 
@@ -3386,7 +3379,7 @@ function Angel.new(options)
 			win:SelectTab(target)
 		end
 	end)
-	local saveCorner = cornerButton(60, "save", function(button) win:OpenSave(button) end)
+	local saveCorner = cornerButton(60, "save", function() win:QuickSave() end)
 	win.CornerButtons = { searchCorner, settingsCorner, saveCorner }
 
 	win.DragLayer = new("Frame", { Name = "Drag", Size = Dim2(1, 0, 1, 0), ZIndex = 30 }, screen)
@@ -3399,7 +3392,6 @@ function Angel.new(options)
 	win:_buildKeybindMenu()
 	win:_buildPicker()
 	win:_buildSearch()
-	win:_buildSaveMenu()
 	if options.Resizable ~= false then win:_buildResize() end
 	win:_placeOverlays()
 	table.insert(win.Connections, screen:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() win:_placeOverlays() end))
