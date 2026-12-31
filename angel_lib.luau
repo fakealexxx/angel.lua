@@ -12,7 +12,7 @@ local Metrics = {
 	Pad = 10, Gap = 6, SectionGap = 10,
 	Radius = 3, SmallRadius = 2, CardRadius = 4, PillRadius = 5, PopupRadius = 5, FloatRadius = 6, WindowRadius = 6,
 	WindowW = 586, WindowH = 466, MinWindowW = 520, MinWindowH = 380, SidebarW = 141, ContentX = 142, ColumnW = 207,
-	TabW = 121, TabH = 28, TabPitch = 32, CategoryToTab = 25, TabToCategory = 25, FirstCategory = 56, SearchH = 28,
+	TabW = 121, TabH = 28, TabPitch = 32, CategoryToTab = 25, TabToCategory = 25, FirstCategory = 56,
 	Row = 16, HeaderH = 24, HeaderDescH = 40, ProfileH = 46,
 	DividerH = 9, SliderH = 33, DropdownH = 47, InputH = 26, ButtonH = 28, ListRowH = 24,
 	ToggleW = 28, ToggleH = 16, ToggleKnob = 10, Knob = 11, PickerKnob = 8, TrackH = 9, TrackY = 24, TrackInset = 5,
@@ -430,7 +430,6 @@ local function covered(inst, point)
 	end
 	local popup = win.ActivePopup
 	if popup and inside(popup.Frame, point) and not inst:IsDescendantOf(popup.Frame) then return true end
-	if win.Search and win.Search.Open and not inst:IsDescendantOf(win.Search.Overlay) then return true end
 	return false
 end
 
@@ -2035,7 +2034,8 @@ function Section:Listbox(options)
 end
 
 function Section:_beginDrag()
-	if self.Dropping then return end
+	-- A locked menu keeps its layout: sections stay in their columns.
+	if self.Window.Locked or self.Dropping then return end
 	local win, start = self.Window, mousePos()
 	local grab = start - self.Root.AbsolutePosition
 	local stroke = self.Card:FindFirstChildOfClass("UIStroke")
@@ -2426,7 +2426,6 @@ function Window:_applySize(width, height)
 		end
 	end
 	for _, job in self.ResizeJobs do job() end
-	if self.Search and not self.Search.Open then self.Search.Modal.Position = self:_modalPosition(0) end
 end
 
 -- Resizes from code, keeping the window's top-left corner where it is.
@@ -2440,7 +2439,8 @@ function Window:SetSize(width, height)
 end
 
 function Window:_beginResize(axisX, axisY, onEnd)
-	if self.Search.Open then return end
+	-- A locked menu keeps its layout: no resizing from any edge or the corner grip.
+	if self.Locked then return end
 	self:CloseFloating()
 	local start, startW, startH = mousePos(), self.Width, self.Height
 	local minHeight = self:_minHeight()
@@ -2495,10 +2495,8 @@ end
 
 -- Input can reach the window background through anything above it, so check the pointer directly.
 function Window:_overControl(point)
-	if self.Search.Open then return true end
 	if self.OpenDropdown and inside(self.OpenDropdown.Panel, point) then return true end
 	if self.ActivePopup and inside(self.ActivePopup.Frame, point) then return true end
-	if inside(self.SearchButton, point) then return true end
 	for _, handle in self.ResizeHandles do
 		if inside(handle, point) then return true end
 	end
@@ -2694,154 +2692,6 @@ function Window:_buildPicker()
 		end,
 	})
 	picker.OnClose = function() picker.Animation:Toggle(false) end
-end
-
-function Window:_buildSearch()
-	local width, height, pad = 420, 340, Metrics.Pad
-	local overlay = new("TextButton", {
-		BackgroundTransparency = 0.45, BackgroundColor3 = Color3.new(0, 0, 0), Size = Dim2(1, 0, 1, 0), Visible = false,
-		ZIndex = 20, Radius = Metrics.WindowRadius,
-	}, self.Root)
-	local modal = new("TextButton", {
-		Bg = "Background", Position = self:_modalPosition(0), Size = Offset(width, height), Radius = Metrics.WindowRadius, Border = "Outline",
-	}, overlay)
-	local title = label(modal, { Text = "Search", TextSize = 14, Weight = Enum.FontWeight.SemiBold, X = pad * 2, Y = pad + 2, RowH = 20 })
-	local field = new("Frame", { Bg = "Inline", Position = Offset(pad * 2 + 1, 43), Size = Offset(width - pad * 4 - 2, 34), Radius = Metrics.PillRadius, Border = "Outline" }, modal)
-	makeIcon(field, "search", 14, "InactiveText", "Inline", { Position = Offset(10, 10) })
-	local box = new("TextBox", {
-		Fg = "Text", PlaceholderText = "Type to search...", Position = Offset(34, capOffset(34, 13)), Size = Dim2(1, -45, 0, 20), ClearTextOnFocus = false,
-	}, field)
-	bind(box, "PlaceholderColor3", "InactiveText")
-	local results = new("ScrollingFrame", {
-		Position = Offset(pad * 2, 88), Size = Offset(width - pad * 4 + 6, height - 88 - pad), CanvasSize = Offset(0, 0),
-		ScrollBarThickness = 2, ScrollBarImageTransparency = 0,
-	}, modal)
-	bind(results, "ScrollBarImageColor3", "Accent")
-
-	local noResults = centeredLabel(modal, width, { Fg = "InactiveText", Text = "No results", Y = 170 })
-	noResults.Visible = false
-	local search = { Overlay = overlay, Modal = modal, Fader = newFader(overlay), Open = false, Rows = {}, Dirty = false, Box = box, Order = {} }
-
-	local function goTo(entry)
-		self:CloseSearch()
-		local section = entry.Section or entry
-		self:SelectTab(section.Tab)
-		section.Column:ScrollTo(section.Y + (entry.Section and section.HeaderH + entry.Y or 0) - 40)
-		if entry.Frame then
-			local flash = new("Frame", {
-				Bg = "Accent", BackgroundTransparency = 0.7, Position = Offset(-6, -3), Size = Dim2(1, 12, 1, 6), Radius = Metrics.Radius, ZIndex = 0,
-			}, entry.Frame)
-			task.delay(0.2, function()
-				animate(flash, "BackgroundTransparency", 1, "Soft", { Done = function() flash:Destroy() end })
-			end)
-		end
-	end
-
-	local function retire(row)
-		row.Retired = true
-		row.Frame:Destroy()
-	end
-
-	local function makeRow(entry, name, sub, y)
-		local frame = new("TextButton", {
-			Bg = "HoveredElement", BackgroundTransparency = 1, Position = Offset(10, y), Size = Offset(width - pad * 4, 44), Radius = Metrics.Radius,
-		}, results)
-		NoFade[frame] = true
-		local row = { Frame = frame, Y = y, Retired = false }
-		row.Bar = new("Frame", { Bg = "Accent", BackgroundTransparency = 1, Position = Offset(4, 8), Size = Offset(3, 28), Radius = Metrics.SmallRadius }, frame)
-		row.Name = label(frame, { Text = name, TextSize = 13, X = 14, Y = 5, RowH = 18, TextTransparency = 1, Right = 10, Truncate = Enum.TextTruncate.AtEnd })
-		row.Sub = label(frame, { Fg = "InactiveText", Text = sub, TextSize = 11, X = 14, Y = 22, RowH = 16, TextTransparency = 1, Right = 10, Truncate = Enum.TextTruncate.AtEnd })
-		hoverable(frame, function() animate(frame, "BackgroundTransparency", 0.4, "Fast") end, function() animate(frame, "BackgroundTransparency", 1, "Fast") end)
-		frame.MouseButton1Click:Connect(function() goTo(entry) end)
-		return row
-	end
-
-	-- Rows are matched to results and reused, so a keystroke only touches what actually changed.
-	local function sync()
-		local text = box.Text
-		setText(title, text ~= "" and text or "Search")
-		local wanted, order = {}, {}
-		if text ~= "" then
-			local needle = string.lower(text)
-			local function add(entry, name, sub)
-				if #order < 30 and name and string.find(string.lower(name), needle, 1, true) then
-					wanted[entry] = true
-					table.insert(order, { entry, name, sub })
-				end
-			end
-			for _, section in self.Sections do
-				add(section, section.Name, section.Tab.Name .. " / " .. section.Name .. "  \u{00B7}  Section")
-			end
-			for _, item in self.Index do
-				add(item, item.Name, item.Section.Tab.Name .. " / " .. item.Section.Name .. "  \u{00B7}  " .. item.Kind)
-			end
-		end
-		for entry, row in search.Rows do
-			if not wanted[entry] then
-				search.Rows[entry] = nil
-				retire(row)
-			end
-		end
-		local fresh = 0
-		for index, data in order do
-			local entry, y = data[1], (index - 1) * 48
-			local row = search.Rows[entry]
-			if row then
-				row.Y = y
-				animate(row.Frame, "Position", Offset(0, y), "Smooth")
-			else
-				row = makeRow(entry, data[2], data[3], y)
-				search.Rows[entry] = row
-				fresh += 1
-				task.delay(math.min(fresh, 8) * 0.025, function()
-					if row.Retired then return end
-					animate(row.Frame, "Position", Offset(0, row.Y), "Smooth")
-					animate(row.Bar, "BackgroundTransparency", 0, "Smooth")
-					animate(row.Name, "TextTransparency", 0, "Smooth")
-					animate(row.Sub, "TextTransparency", 0, "Smooth")
-				end)
-			end
-		end
-		results.CanvasSize = Offset(0, #order * 48)
-		search.Order = order
-		noResults.Visible = text ~= "" and #order == 0
-	end
-
-	box:GetPropertyChangedSignal("Text"):Connect(function() search.Dirty = true end)
-	box.FocusLost:Connect(function(enterPressed)
-		if UserInputService:IsKeyDown(Enum.KeyCode.Escape) then
-			self:CloseSearch()
-		elseif enterPressed then
-			if search.Dirty then
-				search.Dirty = false
-				sync()
-			end
-			if search.Order[1] then goTo(search.Order[1][1]) end
-		end
-	end)
-	overlay.MouseButton1Click:Connect(function() self:CloseSearch() end)
-	search.Sync = sync
-	self.Search = search
-end
-
-function Window:OpenSearch()
-	local search = self.Search
-	if search.Open or self.IntroPlaying then return end
-	search.Open = true
-	self:CloseFloating()
-	search.Modal.Position = self:_modalPosition(10)
-	animate(search.Modal, "Position", self:_modalPosition(0), "Smooth")
-	search.Fader:Show()
-	search.Box:CaptureFocus()
-end
-
-function Window:CloseSearch()
-	local search = self.Search
-	if not search.Open then return end
-	search.Open = false
-	search.Box:ReleaseFocus()
-	animate(search.Modal, "Position", self:_modalPosition(7), "Fast")
-	search.Fader:Hide()
 end
 
 function Window:SetVisible(visible)
@@ -3049,16 +2899,25 @@ function Window:BuildSettings(tab)
 	local menuBind = menu:Keybind({ Name = "Menu Key", Default = self.MenuKey, NoSave = true })
 	menuBind.OnKeyChanged = function() self.MenuKey = menuBind.Key end
 	menu:Toggle({ Name = "Hotkey List", Default = true, NoSave = true, Callback = function(value) self.Hotkeys.Visible = value end })
+	menu:Toggle({ Name = "Lock Menu", Default = self.Locked, NoSave = true, Callback = function(value) self.Locked = value end })
 
-	-- Watermark parts: the script name always stays, everything else is optional.
+	-- Watermark parts: the script name always stays, everything else is picked from a list.
 	local watermark = tab:Section({ Name = "Watermark", Icon = "cube", Side = 2 })
-	watermark:Toggle({ Name = "Show", Default = true, Callback = function(value) self.Watermark.Visible = value end })
-	for _, part in { "Version", "FPS", "Ping", "Nick" } do
-		watermark:Toggle({ Name = part, Default = self.WatermarkShow[part] == true, Callback = function(value)
-			self.WatermarkShow[part] = value
-			self.WatermarkRebuild()
-		end })
+	watermark:Toggle({ Name = "Show", Default = true, NoSave = true, Callback = function(value) self.Watermark.Visible = value end })
+	local parts = { "Version", "FPS", "Ping", "Nick" }
+	local enabled = {}
+	for _, part in parts do
+		if self.WatermarkShow[part] == true then table.insert(enabled, part) end
 	end
+	watermark:Dropdown({
+		Name = "Elements", Multi = true, Options = parts, Default = enabled, NoSave = true,
+		Callback = function(value)
+			for _, part in parts do
+				self.WatermarkShow[part] = value[part] == true
+			end
+			self.WatermarkRebuild()
+		end,
+	})
 
 	if saved then
 		task.defer(function()
@@ -3143,9 +3002,8 @@ end
 function Window:_buildHotkeys()
 	local holder = new("Frame", { Size = Offset(200, 300) }, self.Screen)
 	local head = new("Frame", { Bg = "Background", Position = Offset(1, 1), Size = Offset(88, 25), Radius = Metrics.FloatRadius, Border = "Outline", Active = true }, holder)
-	makeIcon(head, "key", 14, "Accent", "Background", { Position = Offset(9, 5) })
-	local text = label(head, { Text = "Hotkeys", TextSize = 12, Weight = Enum.FontWeight.SemiBold, X = 31, RowH = 25 })
-	local function fit() head.Size = Offset(math.ceil(text.TextBounds.X) + 41, 25) end
+	local text = label(head, { Text = "Hotkeys", TextSize = 12, Weight = Enum.FontWeight.SemiBold, X = 10, RowH = 25 })
+	local function fit() head.Size = Offset(math.ceil(text.TextBounds.X) + 20, 25) end
 	text:GetPropertyChangedSignal("TextBounds"):Connect(fit)
 	fit()
 	self.Hotkeys = holder
@@ -3204,6 +3062,7 @@ function Angel.new(options)
 		HotkeyEntries = {}, HotkeyOrder = {}, NotifyStack = {}, Connections = {}, Jobs = {}, Moved = {}, FlagOwners = {},
 		SidebarY = Metrics.FirstCategory, SidebarHasTabs = false, SidebarAfterCategory = false,
 		Visible = true, MenuKey = options.MenuKey or Enum.KeyCode.RightShift,
+		Locked = options.LockMenu ~= false,
 		LastPopupTime = 0, DropdownClosedAt = 0, IntroPlaying = false, StatFPS = 0, StatPing = 0,
 	}, Window)
 	ensureLoop()
@@ -3237,10 +3096,17 @@ function Angel.new(options)
 		Position = Dim2(0, Metrics.Pad, 1, -(Metrics.Pad + Metrics.ProfileH)),
 		Size = Offset(Metrics.SidebarW - Metrics.Pad * 2, Metrics.ProfileH),
 	}, sidebar)
-	new("ImageLabel", {
+	local avatar = new("ImageLabel", {
 		Bg = "Inline", Position = Offset(0, 8), Size = Offset(30, 30), Radius = FULL, Border = "Outline",
+		-- rbxthumb covers most clients immediately; the async fetch below replaces it everywhere else.
 		Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=48&h=48", Players.LocalPlayer.UserId),
 	}, profile)
+	task.spawn(function()
+		local ok, content = pcall(function()
+			return Players:GetUserThumbnailAsync(Players.LocalPlayer.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size420x420)
+		end)
+		if ok and content and avatar.Parent then avatar.Image = content end
+	end)
 	label(profile, {
 		Text = Players.LocalPlayer.DisplayName, TextSize = 12, Weight = Enum.FontWeight.SemiBold,
 		X = 40, Y = 5, RowH = 14, W = Metrics.SidebarW - Metrics.Pad * 2 - 42, Truncate = Enum.TextTruncate.AtEnd,
@@ -3259,18 +3125,6 @@ function Angel.new(options)
 	}, content)
 	win.Veil = new("Frame", { Bg = "Tab", BackgroundTransparency = 1, Size = Dim2(1, 0, 1, 0), ZIndex = 5 }, win.Pages)
 
-	-- Search lives as an icon button in the window's top-right corner.
-	local searchButton = new("TextButton", {
-		Position = Dim2(1, -Metrics.Pad, 0, Metrics.Pad), AnchorPoint = Vec2(1, 0),
-		Size = Offset(22, 22), Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0, Bg = "Background", ZIndex = 6,
-	}, root)
-	win.SearchButton = searchButton
-	interactive(searchButton, "Background", "HoveredElement")
-	makeIcon(searchButton, "search", 14, "InactiveText", "Background", { Position = Offset(4, 4) })
-	searchButton.MouseButton1Click:Connect(function()
-		if win.Search.Open then win:CloseSearch() else win:OpenSearch() end
-	end)
-
 	win.DragLayer = new("Frame", { Name = "Drag", Size = Dim2(1, 0, 1, 0), ZIndex = 30 }, screen)
 	win.Popups = new("Frame", { Name = "Popups", Size = Dim2(1, 0, 1, 0), ZIndex = 40 }, screen)
 	win.Dropdowns = new("Frame", { Name = "Dropdowns", Size = Dim2(1, 0, 1, 0), ZIndex = 45 }, screen)
@@ -3280,7 +3134,6 @@ function Angel.new(options)
 	win:_buildHotkeys()
 	win:_buildKeybindMenu()
 	win:_buildPicker()
-	win:_buildSearch()
 	if options.Resizable ~= false then win:_buildResize() end
 	win:_placeOverlays()
 	table.insert(win.Connections, screen:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() win:_placeOverlays() end))
@@ -3322,16 +3175,6 @@ function Angel.new(options)
 			end
 			return
 		end
-		-- Ctrl+F toggles search; it works even while the search box already has focus.
-		if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.F
-			and (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)) then
-			if win.Search.Open then
-				win:CloseSearch()
-			elseif not processed then
-				win:OpenSearch()
-			end
-			return
-		end
 		if processed then return end
 		if input.KeyCode == win.MenuKey then win:Toggle() end
 		for _, object in win.Binds do
@@ -3350,7 +3193,7 @@ function Angel.new(options)
 	end))
 
 	table.insert(win.Connections, UserInputService.InputChanged:Connect(function(input)
-		if input.UserInputType ~= Enum.UserInputType.MouseWheel or not win.Visible or win.Search.Open or not win.CurrentTab then return end
+		if input.UserInputType ~= Enum.UserInputType.MouseWheel or not win.Visible or not win.CurrentTab then return end
 		local point = mousePos()
 		local dropdown = win.OpenDropdown
 		if dropdown then
@@ -3391,10 +3234,6 @@ function Angel.new(options)
 					animate(column.FadeBottom, "BackgroundTransparency", showBottom and 0 or 1, "Fast")
 				end
 			end
-		end
-		if win.Search.Dirty then
-			win.Search.Dirty = false
-			win.Search.Sync()
 		end
 		if colorClock >= 1 / 30 then
 			colorClock = 0
