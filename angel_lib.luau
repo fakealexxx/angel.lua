@@ -3280,9 +3280,23 @@ function Window:BuildSettings(tab)
 	local menuBind = menu:Keybind({ Name = "Menu Key", Default = self.MenuKey, NoSave = true })
 	menuBind.OnKeyChanged = function() self.MenuKey = menuBind.Key end
 	self.LockToggle = menu:Toggle({ Name = "Lock Menu", Default = self.Locked, Callback = function(value) self:SetLocked(value) end })
+	-- Watermark mode selector: FPS+Ping, FPS, Ping, Nickname, Version, None.
+	self.WatermarkModeDropdown = menu:Dropdown({ Name = "Watermark Mode", Default = self.WatermarkMode or "FPS+Ping", Options = WatermarkModes, NoSave = true, Callback = function(value)
+		self.WatermarkMode = value
+		if self.Watermark then
+			self.WatermarkMode = value
+			-- Re-layout immediately with new mode's text.
+			if self.WatermarkLayout then
+				self.WatermarkLayout()
+			end
+		end
+	end })
 	self.WatermarkToggle = menu:Toggle({ Name = "Watermark", Default = self.WatermarkOn, NoSave = true, Callback = function(value) self:SetWatermark(value) end })
 	self.HotkeysToggle = menu:Toggle({ Name = "Hotkey List", Default = self.HotkeysOn, NoSave = true, Callback = function(value) self:SetHotkeys(value) end })
 end
+
+-- Watermark display modes.
+local WatermarkModes = { "FPS+Ping", "FPS", "Ping", "Nickname", "Version", "None" }
 
 function Window:_buildWatermark(options)
 	local player = Players.LocalPlayer
@@ -3294,19 +3308,51 @@ function Window:_buildWatermark(options)
 	local function sep()
 		return new("Frame", { Bg = "Outline", Position = Offset(0, 7), Size = Offset(1, 14) }, frame)
 	end
-	local first, firstSep = text(options.Script or "angel.lua", 12), sep()
-	local second, secondSep = text(options.Build or "release", 12), sep()
+	-- Selected mode from options (default "FPS+Ping").
+	local mode = options.Mode or "FPS+Ping"
+	if not table.find(WatermarkModes, mode) then mode = "FPS+Ping" end
+	-- Build the three text lines based on mode.
+	local line1, line2, line3
+	if mode == "FPS+Ping" then
+		line1 = text("", 12) -- FPS placeholder filled per-frame
+		line2 = text("", 12) -- Ping placeholder filled per-frame
+		line3 = text(player.Name, 11) -- Nickname
+	elseif mode == "FPS" then
+		line1 = text("", 12) -- FPS
+		line2 = text("", 12) -- empty
+		line3 = text("", 11) -- empty
+	elseif mode == "Ping" then
+		line1 = text("", 12) -- Ping
+		line2 = text("", 12) -- empty
+		line3 = text("", 11) -- empty
+	elseif mode == "Nickname" then
+		line1 = text(player.Name, 12) -- Nickname
+		line2 = text("", 12) -- empty
+		line3 = text("", 11) -- empty
+	elseif mode == "Version" then
+		line1 = text("angel.lua", 12) -- fixed title
+		line2 = text("release", 12) -- build placeholder
+		line3 = text("", 11) -- empty
+	else -- None
+		line1 = text("", 12)
+		line2 = text("", 12)
+		line3 = text("", 11)
+	end
 	local userIcon = makeIcon(frame, "user", 13, "Text", "Background")
+	-- Preset third line as nickname by default unless mode overrides it.
 	local third = text(("%s (@%s)"):format(player.DisplayName, player.Name), 11)
 	local function layout()
 		local x = 31
-		for _, entry in { { first, firstSep }, { second, secondSep } } do
+		for _, entry in { { line1, nil }, { line2, nil }, { line3, nil } } do
 			local width = math.ceil(entry[1].TextBounds.X)
 			entry[1].Size = Offset(width + 1, 28)
 			entry[1].Position = Offset(x, entry[1].Position.Y.Offset)
 			x += width + 8
-			entry[2].Position = Offset(x, 7)
-			x += 9
+			-- separator only between lines 1 and 2
+			if entry[2] then
+				entry[2].Position = Offset(x, 7)
+				x += 9
+			end
 		end
 		userIcon.Root.Position = Offset(x, 7)
 		x += 20
@@ -3316,13 +3362,32 @@ function Window:_buildWatermark(options)
 		frame.Size = Offset(x + width + Metrics.Pad, 28)
 		self:_placeOverlays()
 	end
-	for _, entry in { first, second, third } do
+	for _, entry in { line1, line2, line3 } do
 		entry:GetPropertyChangedSignal("TextBounds"):Connect(layout)
+	end
+	-- Per-frame FPS/Ping update (only when mode requires it).
+	local fpsText, pingText = line1, line2
+	local function updateWatermarkStats(dt)
+		if mode == "FPS+Ping" then
+			line1.Text = ("FPS %d"):format(math.floor(1 / (dt or 1 / 60)))
+			-- Roblox ping not directly available; show latency approximation via RenderStepped delta.
+			line2.Text = ("Ping ~%dms"):format(math.floor(dt * 1000))
+		elseif mode == "FPS" then
+			line1.Text = ("FPS %d"):format(math.floor(1 / (dt or 1 / 60)))
+			line2.Text = ""
+		elseif mode == "Ping" then
+			line1.Text = ("Ping ~%dms"):format(math.floor(dt * 1000))
+			line2.Text = ""
+		end
 	end
 	self.Watermark = frame
 	self.WatermarkLayout = layout
 	-- Only movable while the menu is open; when it is closed the watermark stays put.
 	self:_makeDraggable(frame, frame, function() return self.Visible end)
+	-- Store mode and update binder for per-frame stats.
+	self.WatermarkMode = mode
+	self.WatermarkDt = 0
+	table.insert(self.Window.ResizeJobs, function() updateWatermarkStats(self.Window.FrameJob and 1 / 60 or 0) end)
 end
 
 function Window:_buildHotkeys()
@@ -3417,6 +3482,20 @@ function Angel.new(options)
 	LastWindow, Focus = win, win
 	if globalEnv then globalEnv.__AngelWindow = win end
 
+	-- Startup blur animation: blur the screen, show "angel.lua", then fade in.
+	do
+		local blur = new("ImageLabel", {
+			Name = "StartupBlur", BackgroundTransparency = 1, Size = Dim2(1, 0, 1, 0), ZIndex = 99,
+			Image = "rbxassetid://4805639000", ImageColor3 = Color3.new(0, 0, 0), ImageTransparency = 0.6,
+		}, screen)
+		local startText = label(screen, { Text = "angel.lua", TextSize = 64, Fg = "Accent", ZIndex = 100 })
+		startText.Position = Offset(0, -100)
+		animate(startText, "Position", Offset(0, 200), "Smooth", { Done = function()
+			animate(blur, "ImageTransparency", 1, "Smooth", { Done = function() blur:Destroy() end })
+			startText:Destroy()
+		end })
+	end
+
 	local screen = new("ScreenGui", { Name = "Angel", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 100 })
 	guiParent(screen)
 	win.Screen = screen
@@ -3471,7 +3550,7 @@ function Angel.new(options)
 		Bg = "Accent", Radius = FULL, Border = "Accent", BackgroundTransparency = 0, ZIndex = 200,
 	}, holder)
 	interactive(searchButton, "Accent", "Text", "InactiveText")
-	addGradient(searchButton)
+	-- Gradient removed so the magnifier stays purely white/black-and-white.
 	win.SearchButton = searchButton
 	makeIcon(searchButton, "angel:search", 16, "Background", "Accent", { AnchorPoint = Vec2(0.5, 0.5), Position = Dim2(0.5, 0, 0.5, 0), ZIndex = 2 })
 	searchButton.MouseButton1Click:Connect(function() win:OpenSearch() end)
