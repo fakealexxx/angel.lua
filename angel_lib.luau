@@ -430,6 +430,7 @@ local function covered(inst, point)
 	end
 	local popup = win.ActivePopup
 	if popup and inside(popup.Frame, point) and not inst:IsDescendantOf(popup.Frame) then return true end
+	if win.Search and win.Search.Open and not inst:IsDescendantOf(win.Search.Overlay) then return true end
 	return false
 end
 
@@ -2202,16 +2203,19 @@ function Window:Tab(options)
 	self.SidebarAfterCategory, self.SidebarHasTabs = false, true
 	self.SidebarY = y
 
-	local tab = setmetatable({ Window = self, Name = options.Name, Y = y - Metrics.TabH / 2 }, Tab)
-	local button = new("TextButton", { Position = Offset(Metrics.Pad, tab.Y), Size = Offset(Metrics.TabW, Metrics.TabH), ZIndex = 2 }, self.Sidebar)
-	tab.Button = button
-	local hovering = false
-	local isActive = function() return self.CurrentTab == tab end
-	local color = function() return (isActive() or hovering) and Current.Text or Current.InactiveText end
-	local hole = function() return isActive() and Current.Inline or Current.Background end
-	tab.Icon = makeIcon(button, options.Icon or "cube", 16, color, hole, { Position = Offset(6, 6) })
-	tab.Label = label(button, { Text = options.Name, X = 33, TextSize = 13, RowH = Metrics.TabH, Fg = color, Right = 6, Truncate = Enum.TextTruncate.AtEnd })
-	tab.LabelY = tab.Label.Position.Y.Offset
+	local tab = setmetatable({ Window = self, Name = options.Name, Y = y - Metrics.TabH / 2, Hidden = options.Hidden == true }, Tab)
+	if not tab.Hidden then
+		local button = new("TextButton", { Position = Offset(Metrics.Pad, tab.Y), Size = Offset(Metrics.TabW, Metrics.TabH), ZIndex = 2 }, self.Sidebar)
+		tab.Button = button
+		local isActive = function() return self.CurrentTab == tab end
+		local color = function() return (isActive() or tab.Hovering) and Current.Text or Current.InactiveText end
+		local hole = function() return isActive() and Current.Inline or Current.Background end
+		tab.Icon = makeIcon(button, options.Icon or "cube", 16, color, hole, { Position = Offset(6, 6) })
+		tab.Label = label(button, { Text = options.Name, X = 33, TextSize = 13, RowH = Metrics.TabH, Fg = color, Right = 6, Truncate = Enum.TextTruncate.AtEnd })
+		tab.LabelY = tab.Label.Position.Y.Offset
+		hoverable(button, function() tab.Hovering = true; tab.Paint() end, function() tab.Hovering = false; tab.Paint() end)
+		button.MouseButton1Click:Connect(function() self:SelectTab(tab) end)
+	end
 
 	tab.Page = new("Frame", { Name = options.Name, Size = Dim2(1, 0, 1, 0), Visible = false }, self.Pages)
 	tab.Columns = {}
@@ -2234,16 +2238,26 @@ function Window:Tab(options)
 	end
 
 	local function paint()
+		-- Hidden tabs (settings behind the corner icon) have nothing to repaint.
+		if not tab.Button then return end
 		tab.Icon.Update()
 		refresh(tab.Label)
-		animate(tab.Label, "Position", Offset(hovering and not isActive() and 35 or 33, tab.LabelY), "Smooth")
+		animate(tab.Label, "Position", Offset(tab.Hovering and self.CurrentTab ~= tab and 35 or 33, tab.LabelY), "Smooth")
 	end
 	tab.Paint = paint
-	hoverable(button, function() hovering = true; paint() end, function() hovering = false; paint() end)
-	button.MouseButton1Click:Connect(function() self:SelectTab(tab) end)
 	table.insert(self.Tabs, tab)
-	if not self.CurrentTab then self:SelectTab(tab, true) end
+	if not self.CurrentTab and not tab.Hidden then self:SelectTab(tab, true) end
 	return tab
+end
+
+-- Removes a tab's sidebar button; the page itself stays reachable from code.
+function Window:_hideTabButton(tab)
+	if tab.Button then
+		tab.Button:Destroy()
+		tab.Button, tab.Label, tab.Icon = nil, nil, nil
+	end
+	tab.Hidden = true
+	if self.CurrentTab == tab then self.Indicator.Visible = false end
 end
 
 function Window:SelectTab(tab, instant)
@@ -2257,8 +2271,13 @@ function Window:SelectTab(tab, instant)
 	end
 	tab.Page.Visible = true
 	tab.Paint()
-	self.Indicator.Visible = true
-	place(self.Indicator, "Position", Offset(Metrics.Pad + 1, tab.Y + 1), not instant, "Soft")
+	-- The indicator only makes sense for tabs that live in the sidebar.
+	if tab.Button then
+		self.Indicator.Visible = true
+		place(self.Indicator, "Position", Offset(Metrics.Pad + 1, tab.Y + 1), not instant, "Soft")
+	else
+		self.Indicator.Visible = false
+	end
 	if not instant then
 		self.Veil.BackgroundTransparency = 0
 		animate(self.Veil, "BackgroundTransparency", 1, "Soft")
@@ -2426,6 +2445,7 @@ function Window:_applySize(width, height)
 		end
 	end
 	for _, job in self.ResizeJobs do job() end
+	if self.Search and not self.Search.Open then self.Search.Modal.Position = self:_modalPosition(0) end
 end
 
 -- Resizes from code, keeping the window's top-left corner where it is.
@@ -2439,8 +2459,8 @@ function Window:SetSize(width, height)
 end
 
 function Window:_beginResize(axisX, axisY, onEnd)
-	-- A locked menu keeps its layout: no resizing from any edge or the corner grip.
-	if self.Locked then return end
+	-- A locked menu keeps its layout, and the search modal owns the screen while open.
+	if self.Locked or (self.Search and self.Search.Open) then return end
 	self:CloseFloating()
 	local start, startW, startH = mousePos(), self.Width, self.Height
 	local minHeight = self:_minHeight()
@@ -2461,8 +2481,11 @@ function Window:_buildResize()
 	local hovering, resizing = 0, false
 	local color = function() return (hovering > 0 or resizing) and Current.InactiveText or Current.Outline end
 	local grip = makeIcon(self.Root, "grip", 12, color, "Tab", { AnchorPoint = Vec2(1, 1), Position = Dim2(1, -2, 1, -2), ZIndex = 15 })
+	self.ResizeGrip = grip
+	-- A locked menu hides its resize affordances entirely.
+	grip.Root.Visible = not self.Locked
 	local function handle(name, position, size, anchor, axisX, axisY)
-		local button = new("TextButton", { Name = name, AnchorPoint = anchor, Position = position, Size = size, ZIndex = 16 }, self.Root)
+		local button = new("TextButton", { Name = name, AnchorPoint = anchor, Position = position, Size = size, ZIndex = 16, Visible = not self.Locked }, self.Root)
 		hoverable(button, function() hovering += 1; grip.Update() end, function() hovering -= 1; grip.Update() end)
 		button.MouseButton1Down:Connect(function()
 			resizing = true
@@ -2495,13 +2518,17 @@ end
 
 -- Input can reach the window background through anything above it, so check the pointer directly.
 function Window:_overControl(point)
+	if self.Search and self.Search.Open then return true end
 	if self.OpenDropdown and inside(self.OpenDropdown.Panel, point) then return true end
 	if self.ActivePopup and inside(self.ActivePopup.Frame, point) then return true end
+	for _, button in self.CornerButtons do
+		if inside(button, point) then return true end
+	end
 	for _, handle in self.ResizeHandles do
 		if inside(handle, point) then return true end
 	end
 	for _, tab in self.Tabs do
-		if inside(tab.Button, point) then return true end
+		if tab.Button and inside(tab.Button, point) then return true end
 	end
 	if self.CurrentTab then
 		for _, column in self.CurrentTab.Columns do
@@ -2694,6 +2721,154 @@ function Window:_buildPicker()
 	picker.OnClose = function() picker.Animation:Toggle(false) end
 end
 
+function Window:_buildSearch()
+	local width, height, pad = 420, 340, Metrics.Pad
+	local overlay = new("TextButton", {
+		BackgroundTransparency = 0.45, BackgroundColor3 = Color3.new(0, 0, 0), Size = Dim2(1, 0, 1, 0), Visible = false,
+		ZIndex = 20, Radius = Metrics.WindowRadius,
+	}, self.Root)
+	local modal = new("TextButton", {
+		Bg = "Background", Position = self:_modalPosition(0), Size = Offset(width, height), Radius = Metrics.WindowRadius, Border = "Outline",
+	}, overlay)
+	local title = label(modal, { Text = "Search", TextSize = 14, Weight = Enum.FontWeight.SemiBold, X = pad * 2, Y = pad + 2, RowH = 20 })
+	local field = new("Frame", { Bg = "Inline", Position = Offset(pad * 2 + 1, 43), Size = Offset(width - pad * 4 - 2, 34), Radius = Metrics.PillRadius, Border = "Outline" }, modal)
+	makeIcon(field, "search", 14, "InactiveText", "Inline", { Position = Offset(10, 10) })
+	local box = new("TextBox", {
+		Fg = "Text", PlaceholderText = "Type to search...", Position = Offset(34, capOffset(34, 13)), Size = Dim2(1, -45, 0, 20), ClearTextOnFocus = false,
+	}, field)
+	bind(box, "PlaceholderColor3", "InactiveText")
+	local results = new("ScrollingFrame", {
+		Position = Offset(pad * 2, 88), Size = Offset(width - pad * 4 + 6, height - 88 - pad), CanvasSize = Offset(0, 0),
+		ScrollBarThickness = 2, ScrollBarImageTransparency = 0,
+	}, modal)
+	bind(results, "ScrollBarImageColor3", "Accent")
+
+	local noResults = centeredLabel(modal, width, { Fg = "InactiveText", Text = "No results", Y = 170 })
+	noResults.Visible = false
+	local search = { Overlay = overlay, Modal = modal, Fader = newFader(overlay), Open = false, Rows = {}, Dirty = false, Box = box, Order = {} }
+
+	local function goTo(entry)
+		self:CloseSearch()
+		local section = entry.Section or entry
+		self:SelectTab(section.Tab)
+		section.Column:ScrollTo(section.Y + (entry.Section and section.HeaderH + entry.Y or 0) - 40)
+		if entry.Frame then
+			local flash = new("Frame", {
+				Bg = "Accent", BackgroundTransparency = 0.7, Position = Offset(-6, -3), Size = Dim2(1, 12, 1, 6), Radius = Metrics.Radius, ZIndex = 0,
+			}, entry.Frame)
+			task.delay(0.2, function()
+				animate(flash, "BackgroundTransparency", 1, "Soft", { Done = function() flash:Destroy() end })
+			end)
+		end
+	end
+
+	local function retire(row)
+		row.Retired = true
+		row.Frame:Destroy()
+	end
+
+	local function makeRow(entry, name, sub, y)
+		local frame = new("TextButton", {
+			Bg = "HoveredElement", BackgroundTransparency = 1, Position = Offset(10, y), Size = Offset(width - pad * 4, 44), Radius = Metrics.Radius,
+		}, results)
+		NoFade[frame] = true
+		local row = { Frame = frame, Y = y, Retired = false }
+		row.Bar = new("Frame", { Bg = "Accent", BackgroundTransparency = 1, Position = Offset(4, 8), Size = Offset(3, 28), Radius = Metrics.SmallRadius }, frame)
+		row.Name = label(frame, { Text = name, TextSize = 13, X = 14, Y = 5, RowH = 18, TextTransparency = 1, Right = 10, Truncate = Enum.TextTruncate.AtEnd })
+		row.Sub = label(frame, { Fg = "InactiveText", Text = sub, TextSize = 11, X = 14, Y = 22, RowH = 16, TextTransparency = 1, Right = 10, Truncate = Enum.TextTruncate.AtEnd })
+		hoverable(frame, function() animate(frame, "BackgroundTransparency", 0.4, "Fast") end, function() animate(frame, "BackgroundTransparency", 1, "Fast") end)
+		frame.MouseButton1Click:Connect(function() goTo(entry) end)
+		return row
+	end
+
+	-- Rows are matched to results and reused, so a keystroke only touches what actually changed.
+	local function sync()
+		local text = box.Text
+		setText(title, text ~= "" and text or "Search")
+		local wanted, order = {}, {}
+		if text ~= "" then
+			local needle = string.lower(text)
+			local function add(entry, name, sub)
+				if #order < 30 and name and string.find(string.lower(name), needle, 1, true) then
+					wanted[entry] = true
+					table.insert(order, { entry, name, sub })
+				end
+			end
+			for _, section in self.Sections do
+				add(section, section.Name, section.Tab.Name .. " / " .. section.Name .. "  \u{00B7}  Section")
+			end
+			for _, item in self.Index do
+				add(item, item.Name, item.Section.Tab.Name .. " / " .. item.Section.Name .. "  \u{00B7}  " .. item.Kind)
+			end
+		end
+		for entry, row in search.Rows do
+			if not wanted[entry] then
+				search.Rows[entry] = nil
+				retire(row)
+			end
+		end
+		local fresh = 0
+		for index, data in order do
+			local entry, y = data[1], (index - 1) * 48
+			local row = search.Rows[entry]
+			if row then
+				row.Y = y
+				animate(row.Frame, "Position", Offset(0, y), "Smooth")
+			else
+				row = makeRow(entry, data[2], data[3], y)
+				search.Rows[entry] = row
+				fresh += 1
+				task.delay(math.min(fresh, 8) * 0.025, function()
+					if row.Retired then return end
+					animate(row.Frame, "Position", Offset(0, row.Y), "Smooth")
+					animate(row.Bar, "BackgroundTransparency", 0, "Smooth")
+					animate(row.Name, "TextTransparency", 0, "Smooth")
+					animate(row.Sub, "TextTransparency", 0, "Smooth")
+				end)
+			end
+		end
+		results.CanvasSize = Offset(0, #order * 48)
+		search.Order = order
+		noResults.Visible = text ~= "" and #order == 0
+	end
+
+	box:GetPropertyChangedSignal("Text"):Connect(function() search.Dirty = true end)
+	box.FocusLost:Connect(function(enterPressed)
+		if UserInputService:IsKeyDown(Enum.KeyCode.Escape) then
+			self:CloseSearch()
+		elseif enterPressed then
+			if search.Dirty then
+				search.Dirty = false
+				sync()
+			end
+			if search.Order[1] then goTo(search.Order[1][1]) end
+		end
+	end)
+	overlay.MouseButton1Click:Connect(function() self:CloseSearch() end)
+	search.Sync = sync
+	self.Search = search
+end
+
+function Window:OpenSearch()
+	local search = self.Search
+	if search.Open or self.IntroPlaying then return end
+	search.Open = true
+	self:CloseFloating()
+	search.Modal.Position = self:_modalPosition(10)
+	animate(search.Modal, "Position", self:_modalPosition(0), "Smooth")
+	search.Fader:Show()
+	search.Box:CaptureFocus()
+end
+
+function Window:CloseSearch()
+	local search = self.Search
+	if not search.Open then return end
+	search.Open = false
+	search.Box:ReleaseFocus()
+	animate(search.Modal, "Position", self:_modalPosition(7), "Fast")
+	search.Fader:Hide()
+end
+
 function Window:SetVisible(visible)
 	if self.Visible == visible then return end
 	self.Visible = visible
@@ -2845,7 +3020,61 @@ local function writeAutoload(name)
 	end
 end
 
+function Window:_buildSaveMenu()
+	local pad, gap, rowH = Metrics.Pad, Metrics.Gap, Metrics.InputH
+	local width = 216
+	local y0, y1 = pad + 18 + gap, pad + 18 + gap + rowH + gap
+	local frame, body, controls = self:_popupFrame(width, y1 + rowH + pad)
+	label(body, { Text = "Save Config", TextSize = 13, Weight = Enum.FontWeight.SemiBold, X = pad, Y = pad - 2, RowH = 18 })
+	local field = new("Frame", { Bg = "Element", Position = Offset(pad + 1, y0 + 1), Size = Dim2(1, -pad * 2 - 2, 0, rowH - 2), Radius = Metrics.Radius, Border = "Outline" }, body)
+	addGradient(field)
+	local box = new("TextBox", {
+		Fg = "Text", PlaceholderText = "Config name", TextSize = 13,
+		Position = Offset(7, capOffset(rowH - 2, 13)), Size = Dim2(1, -14, 0, 18), ClearTextOnFocus = false,
+	}, field)
+	bind(box, "PlaceholderColor3", "InactiveText")
+	local save = new("TextButton", {
+		Position = Offset(pad + 1, y1 + 1), Size = Dim2(1, -pad * 2 - 2, 0, rowH - 2),
+		Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0,
+	}, body)
+	interactive(save, "Element")
+	addGradient(save)
+	centeredLabel(save, width - pad * 2, { Text = "Save", TextSize = 13, RowH = rowH - 2 })
+	table.insert(controls, field)
+	table.insert(controls, save)
+	local menu = { Frame = frame, Fader = newFader(frame), Box = box }
+	save.MouseButton1Click:Connect(function()
+		local name = safeName(box.Text)
+		if not name then
+			self:Notify({ Text = "Enter a valid config name first." })
+			return
+		end
+		self:SaveConfig(name)
+		self:Notify(('Saved "%s".'):format(name))
+		self:ClosePopup()
+	end)
+	self.SaveMenu = menu
+end
+
+-- Quick config save, reachable from the corner icon on every tab.
+function Window:OpenSave(button)
+	local menu = self.SaveMenu
+	local p, s = button.AbsolutePosition, button.AbsoluteSize
+	local point = Vec2(p.X + s.X - menu.Frame.Size.X.Offset, p.Y + s.Y + Metrics.Gap)
+	if self:_openPopup(menu, button, point) then
+		menu.Box.Text = ""
+		menu.Box:CaptureFocus()
+	end
+end
+
 function Window:BuildSettings(tab)
+	-- Without a tab, settings live on a hidden page opened from the corner gear icon.
+	if not tab then
+		tab = self:Tab({ Name = "Settings", Icon = "settings", Hidden = true })
+	else
+		self:_hideTabButton(tab)
+	end
+	self.SettingsTab = tab
 	local selected
 	local saved = readAutoload()
 	local autoloadOn, autoloadName = saved ~= nil, saved
@@ -2899,7 +3128,11 @@ function Window:BuildSettings(tab)
 	local menuBind = menu:Keybind({ Name = "Menu Key", Default = self.MenuKey, NoSave = true })
 	menuBind.OnKeyChanged = function() self.MenuKey = menuBind.Key end
 	menu:Toggle({ Name = "Hotkey List", Default = true, NoSave = true, Callback = function(value) self.Hotkeys.Visible = value end })
-	menu:Toggle({ Name = "Lock Menu", Default = self.Locked, NoSave = true, Callback = function(value) self.Locked = value end })
+	menu:Toggle({ Name = "Lock Menu", Default = self.Locked, NoSave = true, Callback = function(value)
+		self.Locked = value
+		if self.ResizeGrip then self.ResizeGrip.Root.Visible = not value end
+		for _, handle in self.ResizeHandles do handle.Visible = not value end
+	end })
 
 	-- Watermark parts: the script name always stays, everything else is picked from a list.
 	local watermark = tab:Section({ Name = "Watermark", Icon = "cube", Side = 2 })
@@ -2973,7 +3206,7 @@ function Window:_buildWatermark(options)
 			part.Label = label(frame, {
 				Text = textOf(kind), RowH = 28, W = 10,
 				TextSize = kind == "Script" and 12 or 11,
-				Weight = kind == "Script" and Enum.FontWeight.SemiBold or Enum.FontWeight.Medium,
+				Weight = Enum.FontWeight.SemiBold,
 			})
 			part.Label:GetPropertyChangedSignal("TextBounds"):Connect(layout)
 			if index < #order then
@@ -3088,7 +3321,7 @@ function Angel.new(options)
 
 	local sidebar = new("Frame", { Size = Dim2(0, Metrics.SidebarW, 1, 0) }, root)
 	win.Sidebar = sidebar
-	label(sidebar, { Text = win.Title, TextSize = 16, Weight = Enum.FontWeight.Bold, X = Metrics.Pad + 2, Y = 11, RowH = 28, W = Metrics.SidebarW - Metrics.Pad * 2 - 4 })
+	label(sidebar, { Text = win.Title, TextSize = 16, Weight = Enum.FontWeight.SemiBold, X = Metrics.Pad + 2, Y = 11, RowH = 28, W = Metrics.SidebarW - Metrics.Pad * 2 - 4 })
 	win.Indicator = new("Frame", { Bg = "Inline", Size = Offset(Metrics.TabW - 2, Metrics.TabH - 2), Radius = Metrics.PillRadius, Border = "Outline", Visible = false }, sidebar)
 
 	-- Profile block pinned to the sidebar's bottom edge: avatar, display name and a Lifetime badge.
@@ -3098,14 +3331,14 @@ function Angel.new(options)
 	}, sidebar)
 	local avatar = new("ImageLabel", {
 		Bg = "Inline", Position = Offset(0, 8), Size = Offset(30, 30), Radius = FULL, Border = "Outline",
-		-- rbxthumb covers most clients immediately; the async fetch below replaces it everywhere else.
-		Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=48&h=48", Players.LocalPlayer.UserId),
+		-- The plain CDN URL loads on every client and executor; the async API below refines it when available.
+		Image = string.format("https://www.roblox.com/headshot-thumbnail/image?userId=%d&width=150&height=150&format=png", Players.LocalPlayer.UserId),
 	}, profile)
 	task.spawn(function()
 		local ok, content = pcall(function()
 			return Players:GetUserThumbnailAsync(Players.LocalPlayer.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size420x420)
 		end)
-		if ok and content and avatar.Parent then avatar.Image = content end
+		if ok and type(content) == "string" and content ~= "" and avatar.Parent then avatar.Image = content end
 	end)
 	label(profile, {
 		Text = Players.LocalPlayer.DisplayName, TextSize = 12, Weight = Enum.FontWeight.SemiBold,
@@ -3125,6 +3358,37 @@ function Angel.new(options)
 	}, content)
 	win.Veil = new("Frame", { Bg = "Tab", BackgroundTransparency = 1, Size = Dim2(1, 0, 1, 0), ZIndex = 5 }, win.Pages)
 
+	-- Corner controls: bare icons for search, settings and config save.
+	local function cornerButton(xOff, iconName, onClick)
+		local button = new("TextButton", {
+			Position = Dim2(1, -Metrics.Pad - xOff, 0, Metrics.Pad), AnchorPoint = Vec2(1, 0),
+			Size = Offset(22, 22), Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0, Bg = "Background", ZIndex = 6,
+		}, root)
+		interactive(button, "Background", "HoveredElement")
+		makeIcon(button, iconName, 14, "InactiveText", "Background", { Position = Offset(4, 4) })
+		button.MouseButton1Click:Connect(function() onClick(button) end)
+		return button
+	end
+	local searchCorner = cornerButton(0, "search", function()
+		if win.Search and win.Search.Open then win:CloseSearch() else win:OpenSearch() end
+	end)
+	local settingsCorner = cornerButton(30, "settings", function()
+		local target = win.SettingsTab
+		if not target then return end
+		if win.CurrentTab == target then
+			for _, other in win.Tabs do
+				if other ~= target and other.Button then
+					win:SelectTab(other)
+					break
+				end
+			end
+		else
+			win:SelectTab(target)
+		end
+	end)
+	local saveCorner = cornerButton(60, "save", function(button) win:OpenSave(button) end)
+	win.CornerButtons = { searchCorner, settingsCorner, saveCorner }
+
 	win.DragLayer = new("Frame", { Name = "Drag", Size = Dim2(1, 0, 1, 0), ZIndex = 30 }, screen)
 	win.Popups = new("Frame", { Name = "Popups", Size = Dim2(1, 0, 1, 0), ZIndex = 40 }, screen)
 	win.Dropdowns = new("Frame", { Name = "Dropdowns", Size = Dim2(1, 0, 1, 0), ZIndex = 45 }, screen)
@@ -3134,6 +3398,8 @@ function Angel.new(options)
 	win:_buildHotkeys()
 	win:_buildKeybindMenu()
 	win:_buildPicker()
+	win:_buildSearch()
+	win:_buildSaveMenu()
 	if options.Resizable ~= false then win:_buildResize() end
 	win:_placeOverlays()
 	table.insert(win.Connections, screen:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() win:_placeOverlays() end))
@@ -3175,6 +3441,16 @@ function Angel.new(options)
 			end
 			return
 		end
+		-- Ctrl+F toggles search; it works even while the search box already has focus.
+		if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.F
+			and (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)) then
+			if win.Search.Open then
+				win:CloseSearch()
+			elseif not processed then
+				win:OpenSearch()
+			end
+			return
+		end
 		if processed then return end
 		if input.KeyCode == win.MenuKey then win:Toggle() end
 		for _, object in win.Binds do
@@ -3193,7 +3469,7 @@ function Angel.new(options)
 	end))
 
 	table.insert(win.Connections, UserInputService.InputChanged:Connect(function(input)
-		if input.UserInputType ~= Enum.UserInputType.MouseWheel or not win.Visible or not win.CurrentTab then return end
+		if input.UserInputType ~= Enum.UserInputType.MouseWheel or not win.Visible or (win.Search and win.Search.Open) or not win.CurrentTab then return end
 		local point = mousePos()
 		local dropdown = win.OpenDropdown
 		if dropdown then
@@ -3234,6 +3510,10 @@ function Angel.new(options)
 					animate(column.FadeBottom, "BackgroundTransparency", showBottom and 0 or 1, "Fast")
 				end
 			end
+		end
+		if win.Search.Dirty then
+			win.Search.Dirty = false
+			win.Search.Sync()
 		end
 		if colorClock >= 1 / 30 then
 			colorClock = 0
