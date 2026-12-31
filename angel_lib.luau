@@ -11,12 +11,12 @@
 	Window:Toggle() / Window:SetVisible(true)               -- MenuKey (RightShift by default) also toggles
 	Window:BuildSettings(settingsTab)                       -- profiles, autoload, menu options
 
-	Layout: tabs live in the left sidebar (scrolls when there are many), the account card
-	sits bottom-left and opens a profile popup, and the search button is a magnifier in the
-	top-right corner of the window (Ctrl+F also opens it). "Lock Menu" in settings is on by
-	default and disables corner resizing; pass LockMenu = false in Angel.new to start
-	unlocked. Watermark and Hotkey List can only be changed while the window is open
-	(SetWatermark / SetHotkeys return false while it is hidden).
+	Layout: tabs live in the left sidebar (scrolls when there are many), the account block
+	(avatar, nickname, Lifetime) sits bottom-left as plain text, and the search button is a
+	white magnifier in the top-right corner of the window (Ctrl+F opens and closes it).
+	"Lock Menu" in settings is on by default and disables corner resizing; pass
+	LockMenu = false in Angel.new to start unlocked. Watermark and Hotkey List can only be
+	changed while the window is open (SetWatermark / SetHotkeys return false while hidden).
 
 	Elements: Toggle, Label, Divider, Keybind, Colorpicker, Slider, RangeSlider, Dropdown,
 	          Button, Textbox, Listbox. All save/load automatically unless NoSave = true.
@@ -38,7 +38,7 @@ local FULL = 99
 local Metrics = {
 	Pad = 10, Gap = 6, SectionGap = 10,
 	Radius = 3, SmallRadius = 2, CardRadius = 4, PillRadius = 5, PopupRadius = 5, FloatRadius = 6, WindowRadius = 6,
-	WindowW = 586, WindowH = 466, MinWindowW = 520, MinWindowH = 380, SidebarW = 141, ContentX = 142, ColumnW = 207,
+	WindowW = 640, WindowH = 520, MinWindowW = 560, MinWindowH = 420, SidebarW = 141, ContentX = 142, ColumnW = 234,
 	TabW = 121, TabH = 28, TabPitch = 32, CategoryToTab = 25, TabToCategory = 25, FirstCategory = 56, SearchH = 28,
 	Row = 16, HeaderH = 24, HeaderDescH = 40,
 	DividerH = 9, SliderH = 33, DropdownH = 47, InputH = 26, ButtonH = 28, ListRowH = 24,
@@ -58,8 +58,7 @@ local Themes = {
 	},
 }
 local Current = Themes.Graphite
-local FontFamily = "rbxasset://fonts/families/Montserrat.json"
-local BodyWeight = Enum.FontWeight.SemiBold
+local BodyFont = Font.new("rbxasset://fonts/families/Montserrat.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
 
 -------------------------------------------------------------------------------
 -- Animator: one render-step loop driving springs. Retargeting keeps velocity,
@@ -240,10 +239,6 @@ local function refresh(inst, preset)
 	end
 end
 
-local function fontOf()
-	return Font.new(FontFamily, BodyWeight, Enum.FontStyle.Normal)
-end
-
 local function setText(inst, text, prop)
 	inst[prop or "Text"] = text
 end
@@ -261,7 +256,7 @@ local function new(class, props, parent)
 		inst.Text = ""
 	end
 	if TEXT_CLASSES[class] then
-		inst.FontFace = fontOf()
+		inst.FontFace = BodyFont
 		inst.TextSize = 13
 		inst.TextXAlignment = Enum.TextXAlignment.Left
 		inst.TextYAlignment = Enum.TextYAlignment.Top
@@ -2590,8 +2585,7 @@ function Window:_overControl(point)
 	if self.Search.Open then return true end
 	if self.OpenDropdown and inside(self.OpenDropdown.Panel, point) then return true end
 	if self.ActivePopup and inside(self.ActivePopup.Frame, point) then return true end
-	if inside(self.SearchButton, point) then return true end
-	if self.AccountButton and inside(self.AccountButton, point) then return true end
+	if self.SearchButton and inside(self.SearchButton, point) then return true end
 	if not self.Locked then
 		for _, handle in self.ResizeHandles do
 			if inside(handle, point) then return true end
@@ -2821,26 +2815,6 @@ function Window:_buildPicker()
 		end,
 	})
 	picker.OnClose = function() picker.Animation:Toggle(false) end
-end
-
-function Window:_buildAccountPopup(player)
-	local width, height, pad = 260, 92, 14
-	local frame, body, controls = self:_popupFrame(width, height)
-	local avatar = new("ImageLabel", {
-		Name = "Avatar", Size = Offset(52, 52), Position = Offset(pad, (height - 52) / 2), Radius = FULL,
-		BackgroundTransparency = 0, Bg = "Element", ScaleType = Enum.ScaleType.Crop,
-	}, body)
-	label(body, { Text = player.DisplayName, TextSize = 14, X = pad + 64, Y = 24, RowH = 20, Right = 62, Truncate = Enum.TextTruncate.AtEnd })
-	label(body, { Fg = "Accent", Text = "Lifetime", TextSize = 11, X = pad + 64, Y = 45, RowH = 16, Right = 62 })
-	local arrow = new("TextButton", {
-		Name = "Arrow", Size = Offset(28, 28), Position = Offset(width - pad - 28, (height - 28) / 2), Radius = FULL, Border = "Outline", BackgroundTransparency = 0,
-	}, body)
-	interactive(arrow, "Element", "HoveredElement", "Inline")
-	makeIcon(arrow, "chevron-right", 14, "Text", "Element", { Position = Offset(7, 7) })
-	table.insert(controls, arrow)
-	local popup = { Frame = frame, Fader = newFader(frame), Avatar = avatar, Anchor = nil }
-	arrow.MouseButton1Click:Connect(function() self:ClosePopup() end)
-	self.AccountPopup = popup
 end
 
 function Window:_buildSearch()
@@ -3102,8 +3076,8 @@ local function applyConfigValue(object, value)
 		if type(value) ~= "table" or type(value.Color) ~= "string" then return end
 		local ok, color = pcall(Color3.fromHex, value.Color)
 		if not ok or not color then return end
-		local rawAlpha = value.Alpha
-		local alpha = type(rawAlpha) == "number" and math.clamp(rawAlpha, 0, 1) or 0
+		local rawAlpha = tonumber(value.Alpha)
+		local alpha = if rawAlpha then math.clamp(rawAlpha, 0, 1) else 0
 		if value.Animation == "Rainbow" or value.Animation == "Pulse" then object.Animation = value.Animation end
 		object:Set(color, alpha)
 	elseif object.Chip then
@@ -3470,13 +3444,11 @@ function Angel.new(options)
 	}, sidebar)
 	win.Indicator = new("Frame", { Bg = "Inline", Size = Offset(Metrics.TabW - 2, Metrics.TabH - 2), Radius = Metrics.PillRadius, Border = "Outline", Visible = false }, win.SidebarScroll)
 
-	-- Account display, bottom-left: plain avatar + nickname + plan text, no button chrome.
-	local account = new("TextButton", {
+	-- Account block, bottom-left: avatar, nickname and plan as plain non-clickable text.
+	local account = new("Frame", {
 		Name = "Account", Position = Dim2(0, Metrics.Pad, 1, -(Metrics.Pad + ACCOUNT_H)), Size = Offset(Metrics.TabW, ACCOUNT_H),
-		BackgroundTransparency = 1,
 	}, sidebar)
-	win.AccountButton = account
-	local avatar = new("ImageLabel", {
+	new("ImageLabel", {
 		Name = "Avatar", Size = Offset(24, 24), Position = Offset(0, (ACCOUNT_H - 24) / 2), Radius = FULL, BackgroundTransparency = 0, Bg = "Element",
 		ScaleType = Enum.ScaleType.Crop, Image = ("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150"):format(player.UserId),
 	}, account)
@@ -3491,18 +3463,18 @@ function Angel.new(options)
 	}, content)
 	win.Veil = new("Frame", { Bg = "Tab", BackgroundTransparency = 1, Size = Dim2(1, 0, 1, 0), ZIndex = 5 }, win.Pages)
 
-	-- Search is a white circular magnifier button in the top-right corner of the window.
-	-- Parented to the content frame and drawn above the pages so the corner is always clickable.
+	-- Search is a white circular magnifier in the top-right corner of the window. It is parented
+	-- directly to the window holder with a high ZIndex so nothing can cover it, and uses the
+	-- built-in outline icon so it does not depend on the Lucide spritesheet loading.
 	local searchButton = new("TextButton", {
-		Name = "SearchButton", Position = Dim2(1, -(Metrics.Pad + SEARCH_SIZE), Metrics.Pad), Size = Offset(SEARCH_SIZE, SEARCH_SIZE),
-		Radius = FULL, Border = "Accent", BackgroundTransparency = 0, ZIndex = 20,
-	}, content)
+		Name = "SearchButton", AnchorPoint = Vec2(1, 0), Position = Dim2(1, -Metrics.Pad, 0, Metrics.Pad), Size = Offset(SEARCH_SIZE, SEARCH_SIZE),
+		Bg = "Accent", Radius = FULL, Border = "Accent", BackgroundTransparency = 0, ZIndex = 200,
+	}, holder)
 	interactive(searchButton, "Accent", "Text", "InactiveText")
 	addGradient(searchButton)
 	win.SearchButton = searchButton
-	makeIcon(searchButton, "search", 14, "Background", "Accent", { Position = Offset(6, 6) })
+	makeIcon(searchButton, "angel:search", 16, "Background", "Accent", { AnchorPoint = Vec2(0.5, 0.5), Position = Dim2(0.5, 0, 0.5, 0), ZIndex = 2 })
 	searchButton.MouseButton1Click:Connect(function() win:OpenSearch() end)
-	searchButton.Active = true
 
 	win.DragLayer = new("Frame", { Name = "Drag", Size = Dim2(1, 0, 1, 0), ZIndex = 30 }, screen)
 	win.Popups = new("Frame", { Name = "Popups", Size = Dim2(1, 0, 1, 0), ZIndex = 40 }, screen)
@@ -3514,23 +3486,6 @@ function Angel.new(options)
 	win:_buildKeybindMenu()
 	win:_buildPicker()
 	win:_buildSearch()
-	win:_buildAccountPopup(player)
-	win.AccountPopup.Avatar.Image = avatar.Image
-	account.MouseButton1Click:Connect(function()
-		local popup = win.AccountPopup
-		if win.ActivePopup == popup then win:ClosePopup(); return end
-		local p = account.AbsolutePosition
-		win:_openPopup(popup, account, Vec2(p.X, p.Y - popup.Frame.Size.Y.Offset - 8))
-	end)
-	task.spawn(function()
-		local ok, content = pcall(function()
-			return Players:GetUserThumbnailAsync(player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size150x150)
-		end)
-		if ok and type(content) == "string" and not win.Destroyed then
-			avatar.Image = content
-			if win.AccountPopup.Avatar.Parent then win.AccountPopup.Avatar.Image = content end
-		end
-	end)
 	if options.Resizable ~= false then win:_buildResize() end
 	win:_placeOverlays()
 	win.WatermarkLayout()
@@ -3574,16 +3529,19 @@ function Angel.new(options)
 			return
 		end
 		local menuKeyHit = win.MenuKey ~= nil and (input.KeyCode == win.MenuKey or input.UserInputType == win.MenuKey)
+		-- Ctrl+F is handled before the processed check, so it also closes the search while the
+		-- search TextBox itself has focus (focused TextBox input arrives as processed).
+		local ctrl = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)
+		if win.Visible and ctrl and input.KeyCode == Enum.KeyCode.F and (not processed or win.Search.Open) then
+			if win.Search.Open then win:CloseSearch() else win:OpenSearch() end
+			return
+		end
 		if processed then
 			-- Mouse buttons bound as the menu key must still work over UI; keyboard stays blocked while typing.
 			if menuKeyHit and input.UserInputType ~= Enum.UserInputType.Keyboard then win:Toggle() end
 			return
 		end
 		if menuKeyHit then win:Toggle() end
-		if win.Visible and input.KeyCode == Enum.KeyCode.F and (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)) then
-			if win.Search.Open then win:CloseSearch() else win:OpenSearch() end
-			return
-		end
 		for _, object in win.Binds do
 			if object.Key and (object.Key == input.KeyCode or object.Key == input.UserInputType) and object.OnPress then
 				if object.Mode == "Hold" and not object.OnRelease then object.OnPress(true) else object.OnPress() end
