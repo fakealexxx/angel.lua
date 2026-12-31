@@ -1317,7 +1317,8 @@ end
 
 function Column:ClampScroll()
 	-- Uses the window's own height so it's right on the same frame as a resize.
-	self.Target = math.clamp(self.Target, 0, math.max(0, self.ContentH - (self.Tab.Window.Height - Metrics.Pad * 2)))
+	-- The header strip and bottom padding are the real viewport insets.
+	self.Target = math.clamp(self.Target, 0, math.max(0, self.ContentH - (self.Tab.Window.Height - Metrics.HeaderY - Metrics.Pad)))
 end
 
 function Column:ScrollTo(y)
@@ -2723,7 +2724,7 @@ function Window:_buildSearch()
 	local field = new("Frame", { Bg = "Inline", Position = Offset(pad * 2 + 1, 43), Size = Offset(width - pad * 4 - 2, 34), Radius = Metrics.PillRadius, Border = "Outline" }, modal)
 	makeIcon(field, "search", 14, "InactiveText", "Inline", { Position = Offset(10, 10) })
 	local box = new("TextBox", {
-		Fg = "Text", PlaceholderText = "Type to search...", Position = Offset(34, capOffset(34, 13)), Size = Dim2(1, -45, 0, 20), ClearTextOnFocus = false,
+		Fg = "Text", Text = "", PlaceholderText = "Type to search...", Position = Offset(34, capOffset(34, 13)), Size = Dim2(1, -45, 0, 20), ClearTextOnFocus = false,
 	}, field)
 	bind(box, "PlaceholderColor3", "InactiveText")
 	local results = new("ScrollingFrame", {
@@ -2923,18 +2924,21 @@ function Window:_deserialize(json)
 	for flag, value in data do
 		local object = self.Flags[flag]
 		if object then
-			if object.Swatch then
-				object:Set(Color3.fromHex(value.Color), value.Alpha)
-			elseif object.Chip then
-				object.Mode = value.Mode or object.Mode
-				local key = nil
-				if value.Key then
-					key = string.find(value.Key, "MouseButton", 1, true) and Enum.UserInputType[value.Key] or Enum.KeyCode[value.Key]
+			-- One bad value in a config must not abort the whole load.
+			pcall(function()
+				if object.Swatch then
+					object:Set(Color3.fromHex(value.Color), value.Alpha)
+				elseif object.Chip then
+					object.Mode = value.Mode or object.Mode
+					local key = nil
+					if value.Key then
+						key = string.find(value.Key, "MouseButton", 1, true) and Enum.UserInputType[value.Key] or Enum.KeyCode[value.Key]
+					end
+					object:Set(key)
+				else
+					object:Set(value)
 				end
-				object:Set(key)
-			else
-				object:Set(value)
-			end
+			end)
 		end
 	end
 end
@@ -2944,10 +2948,11 @@ function Window:ListConfigs()
 	if typeof(listfiles) == "function" and typeof(isfolder) == "function" and isfolder("Angel") then
 		for _, path in listfiles("Angel") do
 			local name = string.match(path, "([^/\\]+)%.json$")
-			if name then table.insert(names, name) end
+			if name and not table.find(names, name) then table.insert(names, name) end
 		end
-	else
-		for name in ConfigMemory do table.insert(names, name) end
+	end
+	for name in ConfigMemory do
+		if not table.find(names, name) then table.insert(names, name) end
 	end
 	table.sort(names)
 	return names
@@ -2977,8 +2982,23 @@ function Window:LoadConfig(name)
 	else
 		json = ConfigMemory[name]
 	end
-	if json then self:_deserialize(json); self.LastConfig = name; return true end
-	return false
+	if not json then return false end
+	-- A corrupt JSON file fails softly instead of erroring into the caller.
+	local ok = pcall(self._deserialize, self, json)
+	if ok then
+		self.LastConfig = name
+		if self.ConfigsRefresh then self.ConfigsRefresh() end
+	end
+	return ok
+end
+
+-- Startup hygiene: every function stays off until a config is loaded.
+function Window:DisableAll()
+	for _, object in self.Flags do
+		if object.Set and object.Value == true and not object.Swatch and not object.Chip then
+			object:Set(false, true)
+		end
+	end
 end
 
 function Window:DeleteConfig(name)
@@ -2988,6 +3008,8 @@ function Window:DeleteConfig(name)
 		delfile(configPath(name))
 	end
 	ConfigMemory[name] = nil
+	if self.LastConfig == name then self.LastConfig = nil end
+	if self.ConfigsRefresh then self.ConfigsRefresh() end
 end
 
 local AUTOLOAD_PATH = "Angel/autoload.txt"
@@ -3572,6 +3594,11 @@ function Angel.new(options)
 			animate(line, "Size", Offset(0, 1), "Fast", { Done = finish })
 			animate(scale, "Scale", 0.97, "Fast", { Done = finish })
 		end)
+	end)
+
+	-- Functions stay off until a config is loaded; autoload (if configured) applies right after.
+	task.defer(function()
+		if win.Screen.Parent ~= nil then win:DisableAll() end
 	end)
 
 	return win
