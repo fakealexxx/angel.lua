@@ -12,9 +12,9 @@ local FULL = 99
 local Metrics = {
 	Pad = 10, Gap = 6, SectionGap = 10,
 	Radius = 3, SmallRadius = 2, CardRadius = 4, PillRadius = 5, PopupRadius = 5, FloatRadius = 6, WindowRadius = 6,
-	WindowW = 660, WindowH = 520, MinWindowW = 470, MinWindowH = 430, SidebarW = 171, ContentX = 172, ColumnW = 229, CollapseWidth = 520, SidebarWMin = 47,
-	TabW = 150, TabH = 32, TabPitch = 36, CategoryToTab = 27, TabToCategory = 27, FirstCategory = 52,
-	Row = 18, HeaderH = 26, HeaderDescH = 46, ProfileH = 74, HeaderY = 40,
+	WindowW = 780, WindowH = 560, MinWindowW = 560, MinWindowH = 470, SidebarW = 181, ContentX = 182, ColumnW = 284, CollapseWidth = 640, SidebarWMin = 47,
+	TabW = 157, TabH = 32, TabPitch = 36, CategoryToTab = 27, TabToCategory = 27, CategoryPitch = 22, FirstCategory = 58,
+	Row = 18, HeaderH = 26, HeaderDescH = 46, ProfileH = 54, HeaderY = 46, ContentFooterH = 28, SidebarHeaderH = 46,
 	DividerH = 9, SliderH = 38, DropdownH = 52, InputH = 30, ButtonH = 32, ListRowH = 26,
 	ToggleW = 32, ToggleH = 18, ToggleKnob = 12, Knob = 13, PickerKnob = 10, TrackH = 11, TrackY = 27, TrackInset = 6,
 	ChipH = 18, ValueChipH = 19, Swatch = 16, ChipGap = 2,
@@ -358,6 +358,73 @@ local function fire(callback, ...)
 end
 
 local function clamp01(n) return math.clamp(n, 0, 1) end
+
+-- Executors expose clipboard access under a handful of names; try each until one works.
+local function scriptEnv()
+	return typeof(getgenv) == "function" and getgenv() or _G
+end
+
+local function copyToClipboard(text)
+	local env = scriptEnv()
+	local ok = false
+	for _, name in { "setclipboard", "toclipboard" } do
+		local fn = env[name]
+		if type(fn) == "function" then
+			ok = pcall(fn, text)
+			if ok then return true end
+		end
+	end
+	local clipboard = env.Clipboard
+	if type(clipboard) == "table" and type(clipboard.Set) == "function" then
+		ok = pcall(clipboard.Set, text)
+		if ok then return true end
+	end
+	return false
+end
+
+local function readClipboard()
+	local env = scriptEnv()
+	for _, name in { "getclipboard", "fromclipboard" } do
+		local fn = env[name]
+		if type(fn) == "function" then
+			local ok, text = pcall(fn)
+			if ok and type(text) == "string" then return text end
+		end
+	end
+	local clipboard = env.Clipboard
+	if type(clipboard) == "table" and type(clipboard.Get) == "function" then
+		local ok, text = pcall(clipboard.Get)
+		if ok and type(text) == "string" then return text end
+	end
+	return nil
+end
+
+local function colorToHex(value)
+	return "#" .. string.upper(value:ToHex())
+end
+
+-- Accepts #RRGGBB, #RGB, #RRGGBBAA and "R, G, B" (with or without an rgb() wrapper).
+local function parseColorText(text)
+	if type(text) ~= "string" then return nil end
+	local trimmed = string.match(text, "^%s*(.-)%s*$")
+	local hex = string.match(trimmed, "^#?(%x%x%x%x%x%x%x%x)$")
+	if hex then
+		return Color3.fromHex(hex:sub(1, 6)), tonumber(hex:sub(7, 8), 16) / 255
+	end
+	hex = string.match(trimmed, "^#?(%x%x%x%x%x%x)$")
+	if hex then return Color3.fromHex(hex) end
+	hex = string.match(trimmed, "^#?(%x%x%x)$")
+	if hex then return Color3.fromHex(hex) end
+	local r, g, b = string.match(trimmed, "(%d+)%s*,?%s*(%d+)%s*,?%s*(%d+)")
+	if r then
+		return RGB(
+			math.clamp(tonumber(r), 0, 255),
+			math.clamp(tonumber(g), 0, 255),
+			math.clamp(tonumber(b), 0, 255)
+		)
+	end
+	return nil
+end
 
 local function isClick(input)
 	return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
@@ -1319,8 +1386,8 @@ end
 
 function Column:ClampScroll()
 	-- Uses the window's own height so it's right on the same frame as a resize.
-	-- The header strip and bottom padding are the real viewport insets.
-	self.Target = math.clamp(self.Target, 0, math.max(0, self.ContentH - (self.Tab.Window.Height - Metrics.HeaderY - Metrics.Pad)))
+	-- The tab header strip and the content footer are the real viewport insets.
+	self.Target = math.clamp(self.Target, 0, math.max(0, self.ContentH - (self.Tab.Window.Height - Metrics.HeaderY - Metrics.ContentFooterH)))
 end
 
 function Column:ScrollTo(y)
@@ -1427,11 +1494,19 @@ local function attachColor(section, item, options)
 	}, item.Frame)
 	addSlot(item, swatch, Metrics.Swatch, Metrics.Swatch, Metrics.Gap + 2)
 	color.Swatch = swatch
-	function color:Set(value, alpha, silent)
+	function color:Set(value, alpha, silent, internal)
 		color.Value = value
 		if alpha ~= nil then color.Alpha = alpha end
 		swatch.BackgroundColor3 = value
-		if win.Picker.Target == color and not win.Picker.Dragging then win.Picker.Sync() end
+		-- Any outside assignment (configs, user code) ends an active rainbow; the picker and
+		-- the rainbow loop itself pass internal = true so they don't switch it off.
+		if color.Rainbow and not internal then
+			color.Rainbow = false
+			local index = table.find(win.Rainbows, color)
+			if index then table.remove(win.Rainbows, index) end
+			if win.Picker and win.Picker.RefreshRainbow then win.Picker.RefreshRainbow() end
+		end
+		if win.Picker.Target == color and not win.Picker.Dragging and win.Picker.Frame.Visible then win.Picker.Sync() end
 		if not silent then fire(color.Callback, value, color.Alpha) end
 	end
 	swatch.MouseButton1Click:Connect(function() win:OpenPicker(swatch, color) end)
@@ -2195,10 +2270,33 @@ local function guiParent(screen)
 	end
 end
 
+-- The strip above the pages mirrors the active tab: icon, name and description, right
+-- up to the three corner buttons.
+function Window:_setTabHeader(tab)
+	local header = self.TabHeader
+	if not header then return end
+	if self.TabHeaderIcon then self.TabHeaderIcon.Root:Destroy() end
+	local iconName = tab and tab.IconName or "cube"
+	self.TabHeaderIcon = makeIcon(header, iconName, 16, "Accent", "Tab", { Position = Offset(Metrics.Pad + 4, 15), ZIndex = 2 })
+	local description = tab and tab.Description or ""
+	setText(self.TabHeaderTitle, tab and tab.Name or "")
+	-- With no description the title alone is centred on the header's middle line.
+	self.TabHeaderTitle.Position = Offset(Metrics.Pad + 28, (description ~= "" and 8 or 14) + capOffset(18, 14))
+	setText(self.TabHeaderDesc, description)
+end
+
 function Window:Category(name)
-	local y = self.SidebarY + (self.SidebarHasTabs and Metrics.TabToCategory or 0)
-	label(self.Sidebar, { Fg = "InactiveText", Text = name, TextSize = 9, X = Metrics.Pad, RowH = 12, Y = y - 6, W = 120 })
+	local y = self.SidebarY
+	if self.SidebarHasTabs then
+		y += Metrics.TabToCategory
+	elseif self.SidebarAfterCategory then
+		-- Two categories in a row keep their own pitch instead of stacking on one line.
+		y += Metrics.CategoryPitch
+	end
+	local text = label(self.Sidebar, { Fg = "InactiveText", Text = name, TextSize = 9, X = Metrics.Pad, RowH = 12, Y = y - 6, Right = Metrics.Pad, Truncate = Enum.TextTruncate.AtEnd })
+	table.insert(self.CategoryLabels, text)
 	self.SidebarY = y
+	self.SidebarHasTabs = false
 	self.SidebarAfterCategory = true
 end
 
@@ -2209,20 +2307,30 @@ function Window:Tab(options)
 	if not hidden and self.SettingsTab and options.Name == "Settings" then hidden = true end
 	local y = self.SidebarY
 	if not hidden then
-		y = self.SidebarY + (self.SidebarAfterCategory and Metrics.CategoryToTab or Metrics.TabPitch)
+		local gap = (self.SidebarAfterCategory or not self.SidebarHasTabs) and Metrics.CategoryToTab or Metrics.TabPitch
+		y = self.SidebarY + gap
 		self.SidebarAfterCategory, self.SidebarHasTabs = false, true
 		self.SidebarY = y
 	end
 
-	local tab = setmetatable({ Window = self, Name = options.Name, Y = y - Metrics.TabH / 2, Hidden = hidden }, Tab)
+	local tab = setmetatable({
+		Window = self, Name = options.Name, Y = y - Metrics.TabH / 2, Hidden = hidden,
+		IconName = options.Icon or "cube", Description = options.Description or "",
+	}, Tab)
 	if not tab.Hidden then
-		local button = new("TextButton", { Position = Offset(Metrics.Pad, tab.Y), Size = Offset(Metrics.TabW, Metrics.TabH), ZIndex = 2 }, self.Sidebar)
+		-- Honour the current sidebar state so a window created narrow (or collapsed early)
+		-- places later tabs straight into the compact geometry.
+		local collapsed = self.SidebarCollapsed
+		local tabW = collapsed and Metrics.SidebarWMin - 12 or Metrics.TabW
+		local iconX = collapsed and floor((tabW - 16) / 2) or 6
+		local button = new("TextButton", { Position = Offset(self.TabX, tab.Y), Size = Offset(self.TabW, Metrics.TabH), ZIndex = 2 }, self.Sidebar)
 		tab.Button = button
 		local isActive = function() return self.CurrentTab == tab end
 		local color = function() return (isActive() or tab.Hovering) and Current.Text or Current.InactiveText end
 		local hole = function() return isActive() and Current.Inline or Current.Background end
-		tab.Icon = makeIcon(button, options.Icon or "cube", 16, color, hole, { Position = Offset(6, 6) })
+		tab.Icon = makeIcon(button, options.Icon or "cube", 16, color, hole, { Position = Offset(iconX, floor((Metrics.TabH - 16) / 2)) })
 		tab.Label = label(button, { Text = options.Name, X = 33, TextSize = 13, RowH = Metrics.TabH, Fg = color, Right = 6, Truncate = Enum.TextTruncate.AtEnd })
+		tab.Label.Visible = not collapsed
 		tab.LabelY = tab.Label.Position.Y.Offset
 		hoverable(button, function() tab.Hovering = true; tab.Paint() end, function() tab.Hovering = false; tab.Paint() end)
 		button.MouseButton1Click:Connect(function() self:SelectTab(tab) end)
@@ -2276,6 +2384,7 @@ function Window:SelectTab(tab, instant)
 	local previous = self.CurrentTab
 	self.CurrentTab = tab
 	self:CloseFloating()
+	self:_setTabHeader(tab)
 	if previous then
 		previous.Page.Visible = false
 		previous.Paint()
@@ -2285,7 +2394,7 @@ function Window:SelectTab(tab, instant)
 	-- The indicator only makes sense for tabs that live in the sidebar.
 	if tab.Button then
 		self.Indicator.Visible = true
-		place(self.Indicator, "Position", Offset(Metrics.Pad + 1, tab.Y + 1), not instant, "Soft")
+		place(self.Indicator, "Position", Offset(self.TabX + 1, tab.Y + 1), not instant, "Soft")
 	else
 		self.Indicator.Visible = false
 	end
@@ -2439,34 +2548,50 @@ function Window:_minHeight()
 end
 
 -- Narrow windows fold the sidebar down to the logo and bare icons.
-function Window:SetSidebarCollapsed(collapsed)
+-- `fromLayout` is set when a window resize drives the state; manual calls re-flow the
+-- columns themselves without forcing the sidebar back to the width-based state.
+function Window:SetSidebarCollapsed(collapsed, fromLayout)
 	if self.SidebarCollapsed == collapsed then return end
 	self.SidebarCollapsed = collapsed
 	self.ContentX = collapsed and Metrics.SidebarWMin + 1 or Metrics.ContentX
 	local full, small = Metrics.SidebarW, Metrics.SidebarWMin
+	-- Collapsed tabs become a centred square that only holds the icon.
+	local tabW = collapsed and small - 12 or Metrics.TabW
+	local tabX = collapsed and floor((small - tabW) / 2) or Metrics.Pad
+	local iconX = collapsed and floor((tabW - 16) / 2) or 6
+	self.TabX, self.TabW = tabX, tabW
 	animate(self.Sidebar, "Size", Dim2(0, collapsed and small or full, 1, 0), "Smooth")
 	animate(self.SidebarLine, "Position", Offset(collapsed and small or full, 0), "Smooth")
 	self.Content.Position = Offset(self.ContentX, 0)
 	self.Content.Size = Dim2(1, -self.ContentX, 1, 0)
-	if self.Footer then animate(self.Footer, "Size", Offset((collapsed and small or full) - Metrics.Pad * 2, Metrics.ProfileH), "Smooth") end
+	if self.Footer then
+		animate(self.Footer, "Size", Offset(collapsed and 34 or full - Metrics.Pad * 2, Metrics.ProfileH), "Smooth")
+		animate(self.Footer, "Position", Dim2(0, collapsed and floor((small - 34) / 2) or Metrics.Pad, 1, -(Metrics.Pad + Metrics.ProfileH)), "Smooth")
+	end
+	if self.Logo then
+		animate(self.Logo.Root, "Position", Offset(collapsed and floor((small - 20) / 2) or Metrics.Pad, floor((Metrics.SidebarHeaderH - 20) / 2)), "Smooth")
+	end
 	self.TitleLabel.Visible = not collapsed
-	if self.VersionLabel then self.VersionLabel.Visible = not collapsed end
-	if self.FooterLine2 then self.FooterLine2.Visible = not collapsed end
+	for _, category in self.CategoryLabels do category.Visible = not collapsed end
 	if self.ApplyProfileText then self:ApplyProfileText() end
-	local w = collapsed and small - Metrics.Pad - 2 or Metrics.TabW
 	for _, tab in self.Tabs do
 		if tab.Button then
-			animate(tab.Button, "Size", Offset(w, Metrics.TabH), "Smooth")
+			animate(tab.Button, "Position", Offset(tabX, tab.Y), "Smooth")
+			animate(tab.Button, "Size", Offset(tabW, Metrics.TabH), "Smooth")
+			if tab.Icon then animate(tab.Icon.Root, "Position", Offset(iconX, floor((Metrics.TabH - 16) / 2)), "Smooth") end
 			tab.Label.Visible = not collapsed
 		end
 	end
-	animate(self.Indicator, "Size", Offset(w - 2, Metrics.TabH - 2), "Smooth")
-	self:_applySize(self.Width, self.Height)
+	if self.CurrentTab and self.CurrentTab.Button then
+		animate(self.Indicator, "Position", Offset(tabX + 1, self.CurrentTab.Y + 1), "Smooth")
+	end
+	animate(self.Indicator, "Size", Offset(tabW - 2, Metrics.TabH - 2), "Smooth")
+	if not fromLayout then self:_applySize(self.Width, self.Height, true) end
 end
 
-function Window:_applySize(width, height)
+function Window:_applySize(width, height, keepSidebar)
 	self.Width, self.Height = width, height
-	self:SetSidebarCollapsed(width < Metrics.CollapseWidth)
+	if not keepSidebar then self:SetSidebarCollapsed(width < Metrics.CollapseWidth, true) end
 	self.ColumnW = (width - self.ContentX - Metrics.Pad * 3) / 2
 	self.Holder.Size = Offset(width, height)
 	for _, tab in self.Tabs do
@@ -2646,10 +2771,17 @@ end
 
 function Window:_buildPicker()
 	local pad = Metrics.Pad
-	local width = 232
-	local svW, svH, barW = width - pad * 3 - 12, 184, 14
+	local width = 250
+	local fieldH, gap = 26, 6
+	local svW, svH, barW = width - pad * 3 - 12, 150, 14
 	local alphaY = pad + svH + pad
-	local frame, body, controls = self:_popupFrame(width, alphaY + barW + pad)
+	local innerW = width - pad * 2 - 2
+	local hexY = alphaY + barW + 8
+	local rgbY = hexY + fieldH + gap
+	local buttonY = rgbY + fieldH + gap
+	local buttonH = 28
+	local height = buttonY + buttonH + pad
+	local frame, body, controls = self:_popupFrame(width, height)
 	local picker = { Frame = frame, Fader = newFader(frame), Target = nil, H = 0, S = 0, V = 1, Alpha = 0, Dragging = false }
 
 	local sv = new("Frame", { BackgroundTransparency = 0, Position = Offset(pad + 1, pad + 1), Size = Offset(svW - 2, svH - 2), Radius = Metrics.Radius, Border = "Outline" }, body)
@@ -2675,7 +2807,7 @@ function Window:_buildPicker()
 		return clamp01((position - origin - INSET) / (length - INSET * 2))
 	end
 
-	local hue = new("Frame", { BackgroundTransparency = 0, BackgroundColor3 = Color3.new(1, 1, 1), Position = Offset(pad * 2 + svW + 1, pad + 1), Size = Offset(barW - 2, svH - 2), Radius = Metrics.Radius, Border = "Outline" }, body)
+	local hue = new("Frame", { BackgroundTransparency = 0, BackgroundColor3 = Color3.new(1, 1, 1), Position = Offset(pad + svW + 9, pad + 1), Size = Offset(barW - 2, svH - 2), Radius = Metrics.Radius, Border = "Outline" }, body)
 	local keys = {}
 	for index = 0, 6 do
 		table.insert(keys, ColorSequenceKeypoint.new(index / 6, Color3.fromHSV((index / 6) % 1, 1, 1)))
@@ -2683,11 +2815,11 @@ function Window:_buildPicker()
 	new("UIGradient", { Rotation = 90, Color = ColorSequence.new(keys) }, hue)
 	local hueKnob = ringKnob(hue)
 
-	local alphaBar = new("Frame", { Bg = "Background", Position = Offset(pad + 1, alphaY + 1), Size = Offset(width - pad * 2 - 2, barW - 2), Radius = Metrics.Radius, Border = "Outline" }, body)
+	local alphaBar = new("Frame", { Bg = "Background", Position = Offset(pad + 1, alphaY + 1), Size = Offset(innerW, barW - 2), Radius = Metrics.Radius, Border = "Outline" }, body)
 	-- A CanvasGroup is the only container whose UICorner clips its children, so the square
 	-- checker cells stay inside the rounded ends.
 	local alphaClip = new("CanvasGroup", { Name = "AlphaClip", BackgroundTransparency = 0, BackgroundColor3 = Color3.new(1, 1, 1), Size = Dim2(1, 0, 1, 0), Radius = Metrics.Radius }, alphaBar)
-	for column = 0, 48 do
+	for column = 0, math.ceil(innerW / 4) do
 		for row = 0, 2 do
 			if (column + row) % 2 == 1 then
 				new("Frame", { BackgroundTransparency = 0, BackgroundColor3 = RGB(190, 190, 190), Position = Offset(column * 4, row * 4), Size = Offset(4, 4) }, alphaClip)
@@ -2700,6 +2832,72 @@ function Window:_buildPicker()
 
 	for _, control in { sv, hue, alphaBar } do table.insert(controls, control) end
 
+	-- HEX and RGB inputs share one look: dark field, accent outline while focused.
+	local focused = {}
+	local function makeField(x, y, w, prefix, placeholder)
+		local box = new("Frame", { Bg = "Element", Position = Offset(x, y), Size = Offset(w, fieldH), Radius = Metrics.Radius, Border = "Outline" }, body)
+		addGradient(box)
+		local stroke = box:FindFirstChildOfClass("UIStroke")
+		bind(stroke, "Color", function() return focused[box] and Current.Accent or Current.Outline end)
+		if prefix then
+			label(box, { Fg = "InactiveText", Text = prefix, TextSize = 10, X = 6, RowH = fieldH })
+		end
+		local offsetX = prefix and 15 or 6
+		local input = new("TextBox", {
+			Fg = "Text", Text = "", PlaceholderText = placeholder or "", TextSize = 12, ClearTextOnFocus = false,
+			Position = Offset(offsetX, capOffset(fieldH, 12)), Size = Dim2(1, -offsetX - 6, 0, 14),
+		}, box)
+		bind(input, "PlaceholderColor3", "InactiveText")
+		input.Focused:Connect(function() focused[box] = true; refresh(stroke) end)
+		input.FocusLost:Connect(function() focused[box] = nil; refresh(stroke) end)
+		table.insert(controls, box)
+		return input, box
+	end
+	local hexInput, hexFrame = makeField(pad + 1, hexY, innerW, nil, "#RRGGBB")
+	local rgbW = floor((innerW - gap * 2) / 3)
+	local rInput, rFrame = makeField(pad + 1, rgbY, rgbW, "R", "255")
+	local gInput, gFrame = makeField(pad + 1 + rgbW + gap, rgbY, rgbW, "G", "255")
+	local bInput, bFrame = makeField(pad + 1 + (rgbW + gap) * 2, rgbY, rgbW, "B", "255")
+
+	local buttonW = floor((innerW - gap * 2) / 3)
+	local function actionButton(index, text)
+		local button = new("TextButton", {
+			Position = Offset(pad + 1 + (buttonW + gap) * (index - 1), buttonY),
+			Size = Offset(buttonW, buttonH), Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0,
+		}, body)
+		interactive(button, "Element", "HoveredElement", "Inline")
+		addGradient(button)
+		centeredLabel(button, buttonW, { Text = text, TextSize = 12, RowH = buttonH - 2 })
+		table.insert(controls, button)
+		return button
+	end
+	local copyButton = actionButton(1, "Copy")
+	local pasteButton = actionButton(2, "Paste")
+
+	-- Rainbow is a toggle: while active the button turns white with black text.
+	local rainbowButton = new("TextButton", {
+		Position = Offset(pad + 1 + (buttonW + gap) * 2, buttonY),
+		Size = Offset(buttonW, buttonH), Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0,
+	}, body)
+	addGradient(rainbowButton)
+	table.insert(controls, rainbowButton)
+	local rainbowLabel = centeredLabel(rainbowButton, buttonW, { Text = "Rainbow", TextSize = 12, RowH = buttonH - 2 })
+	local rainbowHover = false
+	hoverable(rainbowButton, function() rainbowHover = true; refresh(rainbowButton); refresh(rainbowLabel) end, function() rainbowHover = false; refresh(rainbowButton); refresh(rainbowLabel) end)
+	bind(rainbowButton, "BackgroundColor3", function()
+		if picker.Target and picker.Target.Rainbow then return rainbowHover and Current.Gradient or Current.Accent end
+		return rainbowHover and Current.HoveredElement or Current.Element
+	end)
+	bind(rainbowLabel, "TextColor3", function()
+		if picker.Target and picker.Target.Rainbow then return RGB(0, 0, 0) end
+		return rainbowHover and Current.Text or Current.InactiveText
+	end)
+	local function refreshRainbow()
+		refresh(rainbowButton, false)
+		refresh(rainbowLabel, false)
+	end
+	picker.RefreshRainbow = refreshRainbow
+
 	local function paint()
 		local color = Color3.fromHSV(picker.H, picker.S, picker.V)
 		local pure = Color3.fromHSV(picker.H, 1, 1)
@@ -2711,11 +2909,27 @@ function Window:_buildPicker()
 		alphaFill.BackgroundColor3 = color
 		alphaKnob.Position = Dim2(picker.Alpha, along(picker.Alpha), 0.5, 0)
 		alphaKnob.BackgroundColor3 = color
+		if not focused[hexFrame] then hexInput.Text = colorToHex(color) end
+		if not focused[rFrame] then rInput.Text = tostring(round(color.R * 255)) end
+		if not focused[gFrame] then gInput.Text = tostring(round(color.G * 255)) end
+		if not focused[bFrame] then bInput.Text = tostring(round(color.B * 255)) end
 	end
 
 	local function commit()
+		local target = picker.Target
+		local value = Color3.fromHSV(picker.H, picker.S, picker.V)
+		if target and target.Rainbow then
+			target.RainbowHue, target.RainbowS, target.RainbowV = picker.H, picker.S, picker.V
+		end
 		paint()
-		if picker.Target then picker.Target:Set(Color3.fromHSV(picker.H, picker.S, picker.V), picker.Alpha) end
+		if target then target:Set(value, picker.Alpha, false, true) end
+	end
+
+	local function applyColor(color)
+		local h, s, v = color:ToHSV()
+		if s > 0 and v > 0 then picker.H = h end
+		picker.S, picker.V = s, v
+		commit()
 	end
 
 	function picker.Sync()
@@ -2725,7 +2939,67 @@ function Window:_buildPicker()
 		if s > 0 and v > 0 then picker.H = h end
 		picker.S, picker.V, picker.Alpha = s, v, target.Alpha or 0
 		paint()
+		refreshRainbow()
 	end
+
+	hexInput.FocusLost:Connect(function()
+		if not picker.Target then return end
+		local color = parseColorText(hexInput.Text)
+		if color then applyColor(color) else paint() end
+	end)
+	local function readChannel(input, fallback)
+		local number = tonumber(string.match(input.Text, "%d+") or "")
+		if not number then return fallback end
+		return math.clamp(round(number), 0, 255)
+	end
+	local function applyRgbFields()
+		if not picker.Target then return end
+		local current = Color3.fromHSV(picker.H, picker.S, picker.V)
+		applyColor(RGB(
+			readChannel(rInput, round(current.R * 255)),
+			readChannel(gInput, round(current.G * 255)),
+			readChannel(bInput, round(current.B * 255))
+		))
+	end
+	for _, input in { rInput, gInput, bInput } do input.FocusLost:Connect(applyRgbFields) end
+
+	copyButton.MouseButton1Click:Connect(function()
+		if not picker.Target then return end
+		local text = colorToHex(picker.Target.Value)
+		if copyToClipboard(text) then
+			self:Notify({ Text = "Copied " .. text, Icon = "copy" })
+		else
+			self:Notify({ Text = "Clipboard is unavailable", Icon = "x" })
+		end
+	end)
+	pasteButton.MouseButton1Click:Connect(function()
+		local text = readClipboard()
+		if not text then self:Notify({ Text = "Clipboard is unavailable", Icon = "x" }); return end
+		local color, alpha = parseColorText(text)
+		if not color then self:Notify({ Text = "Clipboard has no color", Icon = "x" }); return end
+		if not picker.Target then return end
+		if alpha ~= nil then picker.Alpha = alpha end
+		applyColor(color)
+	end)
+	rainbowButton.MouseButton1Click:Connect(function()
+		local target = picker.Target
+		if not target then return end
+		if target.Rainbow then
+			target.Rainbow = false
+			local index = table.find(self.Rainbows, target)
+			if index then table.remove(self.Rainbows, index) end
+			refreshRainbow()
+			return
+		end
+		-- Pure white or black would only cycle brightness, so lift them to a visible hue first.
+		if picker.S < 0.05 then picker.S = 1 end
+		if picker.V < 0.05 then picker.V = 1 end
+		target.Rainbow = true
+		target.RainbowHue, target.RainbowS, target.RainbowV = picker.H, picker.S, picker.V
+		table.insert(self.Rainbows, target)
+		commit()
+		refreshRainbow()
+	end)
 
 	-- Each hit area overhangs its control so knobs resting on an edge can still be grabbed.
 	local function dragArea(area, knob, update)
@@ -3128,7 +3402,7 @@ function Window:BuildSettings(tab)
 	end
 	-- Without a tab, settings live on a hidden page opened from the corner gear icon.
 	if not tab then
-		tab = self:Tab({ Name = "Settings", Icon = "settings", Hidden = true })
+		tab = self:Tab({ Name = "Settings", Icon = "settings", Hidden = true, Description = "Configs, interface and keybinds." })
 	else
 		self:_hideTabButton(tab)
 	end
@@ -3344,6 +3618,7 @@ function Window:Destroy()
 	for _, entry in Active do entry.Dead = true end
 	table.clear(Active)
 	table.clear(Tracks)
+	table.clear(self.Rainbows)
 	table.clear(Bound)
 	table.clear(ByKey)
 	table.clear(Dynamic)
@@ -3374,14 +3649,14 @@ function Angel.new(options)
 	local win = setmetatable({
 		Width = startW, Height = startH, MinSize = minSize, ColumnW = (startW - Metrics.ContentX - Metrics.Pad * 3) / 2,
 		ResizeJobs = {}, ResizeHandles = {},
-		Title = options.Title or "Angel", Tabs = {}, Sections = {}, Columns = {}, Index = {}, Binds = {}, Colors = {}, Flags = {},
-		HotkeyEntries = {}, HotkeyOrder = {}, NotifyStack = {}, Connections = {}, Jobs = {}, Moved = {}, FlagOwners = {},
+		Title = options.Title or "Angel", Tabs = {}, Sections = {}, Columns = {}, Index = {}, Binds = {}, Colors = {}, Rainbows = {}, Flags = {},
+		HotkeyEntries = {}, HotkeyOrder = {}, NotifyStack = {}, Connections = {}, Jobs = {}, Moved = {}, FlagOwners = {}, CategoryLabels = {},
 		SidebarY = Metrics.FirstCategory, SidebarHasTabs = false, SidebarAfterCategory = false,
 		Visible = true, MenuKey = options.MenuKey or Enum.KeyCode.RightShift,
 		Locked = options.LockMenu ~= false,
-		LastPopupTime = 0, DropdownClosedAt = 0, IntroPlaying = false, StatFPS = 0, StatPing = 0,
+		LastPopupTime = 0, DropdownClosedAt = 0, IntroPlaying = false, StatFPS = 0, StatPing = 0, RainbowAcc = 0,
 		WatermarkOn = false, HotkeysOn = false, Anonymous = false,
-		ContentX = Metrics.ContentX, SidebarCollapsed = false, GlobalEnv = globalEnv,
+		ContentX = Metrics.ContentX, SidebarCollapsed = false, TabX = Metrics.Pad, TabW = Metrics.TabW, GlobalEnv = globalEnv,
 	}, Window)
 	ensureLoop()
 	LastWindow, Focus = win, win
@@ -3410,12 +3685,14 @@ function Angel.new(options)
 
 	local sidebar = new("Frame", { Size = Dim2(0, Metrics.SidebarW, 1, 0) }, root)
 	win.Sidebar = sidebar
-	-- Logo marks the corner; the title folds away when the sidebar collapses.
-	makeIcon(sidebar, "drafting-compass", 20, "Accent", "Background", { Position = Offset(Metrics.Pad + 2, 15) })
-	win.TitleLabel = label(sidebar, { Text = win.Title, TextSize = 16, Weight = Enum.FontWeight.SemiBold, X = Metrics.Pad + 30, Y = 11, RowH = 28, W = Metrics.SidebarW - Metrics.Pad - 34, Truncate = Enum.TextTruncate.AtEnd })
+	-- Logo marks the corner; the title folds away when the sidebar collapses. Both sit on
+	-- the same centre line, shared with the tab header on the right.
+	win.Logo = makeIcon(sidebar, "drafting-compass", 20, "Accent", "Background", { Position = Offset(Metrics.Pad, floor((Metrics.SidebarHeaderH - 20) / 2)) })
+	win.TitleLabel = label(sidebar, { Text = win.Title, TextSize = 16, Weight = Enum.FontWeight.SemiBold, X = Metrics.Pad + 28, Y = floor((Metrics.SidebarHeaderH - 24) / 2), RowH = 24, Right = Metrics.Pad, Truncate = Enum.TextTruncate.AtEnd })
 	win.Indicator = new("Frame", { Bg = "Inline", Size = Offset(Metrics.TabW - 2, Metrics.TabH - 2), Radius = Metrics.PillRadius, Border = "Outline", Visible = false }, sidebar)
 
-	-- Footer pinned to the sidebar's bottom edge: separator, profile, separator, script version.
+	-- Footer pinned to the sidebar's bottom edge: separator and profile. The avatar and the
+	-- two text rows share the same vertical centre.
 	local profile = new("Frame", {
 		Position = Dim2(0, Metrics.Pad, 1, -(Metrics.Pad + Metrics.ProfileH)),
 		Size = Offset(Metrics.SidebarW - Metrics.Pad * 2, Metrics.ProfileH),
@@ -3424,10 +3701,10 @@ function Angel.new(options)
 	new("Frame", { Bg = "Outline", Size = Dim2(1, 0, 0, 1) }, profile)
 	-- Avatar: sources are tried in order until one actually loads; a procedural glyph is the last resort.
 	local player = Players.LocalPlayer
-	local avatar = new("ImageLabel", { Position = Offset(0, 8), Size = Offset(34, 34), Radius = FULL, Border = "Outline", BackgroundTransparency = 0 }, profile)
+	local avatar = new("ImageLabel", { Position = Offset(0, 10), Size = Offset(34, 34), Radius = FULL, Border = "Outline", BackgroundTransparency = 0 }, profile)
 	-- Pure black in stealth mode, neutral otherwise.
 	bind(avatar, "BackgroundColor3", function() return win.Anonymous and RGB(0, 0, 0) or Current.Inline end)
-	local avatarFallback = makeIcon(profile, "user", 18, "Text", "Inline", { Position = Offset(8, 16) })
+	local avatarFallback = makeIcon(profile, "user", 18, "Text", "Inline", { Position = Offset(8, 18) })
 	win.ProfileAvatar, win.AvatarFallback = avatar, avatarFallback
 	-- One place decides what the circle shows: real image, user glyph, or solid black in stealth mode.
 	function win.ApplyProfile()
@@ -3480,16 +3757,11 @@ function Angel.new(options)
 	end)
 	win.ProfileName = label(profile, {
 		Text = Players.LocalPlayer.DisplayName, TextSize = 12, Weight = Enum.FontWeight.SemiBold,
-		X = 44, Y = 8, RowH = 14, W = Metrics.SidebarW - Metrics.Pad * 2 - 46, Truncate = Enum.TextTruncate.AtEnd,
+		X = 44, Y = 13, RowH = 14, W = Metrics.SidebarW - Metrics.Pad * 2 - 46, Truncate = Enum.TextTruncate.AtEnd,
 	})
 	win.ProfileHandle = label(profile, {
 		Text = "@" .. Players.LocalPlayer.Name, TextSize = 10, Fg = "InactiveText", TextTransparency = 0.25,
-		X = 44, Y = 24, RowH = 12, W = Metrics.SidebarW - Metrics.Pad * 2 - 46, Truncate = Enum.TextTruncate.AtEnd,
-	})
-	win.FooterLine2 = new("Frame", { Bg = "Outline", Position = Offset(0, 50), Size = Dim2(1, 0, 0, 1) }, profile)
-	win.VersionLabel = label(profile, {
-		Text = options.Build or "release", TextSize = 10, Fg = "InactiveText", TextTransparency = 0.25,
-		X = 2, Y = 56, RowH = 12, W = Metrics.SidebarW - Metrics.Pad * 2 - 4, Truncate = Enum.TextTruncate.AtEnd,
+		X = 44, Y = 29, RowH = 12, W = Metrics.SidebarW - Metrics.Pad * 2 - 46, Truncate = Enum.TextTruncate.AtEnd,
 	})
 	-- Nick and handle follow both stealth mode and the collapsed sidebar.
 	function win.ApplyProfileText()
@@ -3503,16 +3775,25 @@ function Angel.new(options)
 	local content = new("Frame", { Bg = "Tab", Position = Offset(Metrics.ContentX, 0), Size = Dim2(1, -Metrics.ContentX, 1, 0), Radius = Metrics.WindowRadius }, root)
 	win.Content = content
 	new("Frame", { Name = "CornerPatch", Bg = "Tab", Size = Dim2(0, 12, 1, 0) }, content)
-	-- The header strip keeps the corner icons clear of the page content.
+	-- Active tab summary, left of the three corner buttons.
+	win.TabHeader = new("Frame", { Name = "TabHeader", Size = Dim2(1, 0, 0, Metrics.HeaderY), ZIndex = 2 }, content)
+	win.TabHeaderTitle = label(win.TabHeader, { Text = "", TextSize = 14, Weight = Enum.FontWeight.SemiBold, X = Metrics.Pad + 28, Y = 8, RowH = 18, Right = 104, ZIndex = 2, Truncate = Enum.TextTruncate.AtEnd })
+	win.TabHeaderDesc = label(win.TabHeader, { Fg = "InactiveText", Text = "", TextSize = 11, X = Metrics.Pad + 28, Y = 24, RowH = 14, Right = 104, ZIndex = 2, Truncate = Enum.TextTruncate.AtEnd })
+	-- The header strip keeps the corner icons clear of the page content; the footer carries the version.
 	win.Pages = new("Frame", {
-		Name = "Pages", Position = Offset(0, Metrics.HeaderY), Size = Dim2(1, 0, 1, -Metrics.HeaderY - Metrics.Pad), ClipsDescendants = true,
+		Name = "Pages", Position = Offset(0, Metrics.HeaderY), Size = Dim2(1, 0, 1, -Metrics.HeaderY - Metrics.ContentFooterH), ClipsDescendants = true,
 	}, content)
 	win.Veil = new("Frame", { Bg = "Tab", BackgroundTransparency = 1, Size = Dim2(1, 0, 1, 0), ZIndex = 5 }, win.Pages)
+	win.ContentFooter = new("Frame", { Name = "Footer", Position = Dim2(0, 0, 1, -Metrics.ContentFooterH), Size = Dim2(1, 0, 0, Metrics.ContentFooterH), ZIndex = 2 }, content)
+	win.VersionLabel = label(win.ContentFooter, {
+		Text = options.Build or "release", TextSize = 10, Fg = "InactiveText", TextTransparency = 0.2,
+		X = Metrics.Pad + 4, RowH = Metrics.ContentFooterH, Right = 110, Truncate = Enum.TextTruncate.AtEnd,
+	})
 
 	-- Corner controls: bare icons for search, settings and config save.
 	local function cornerButton(xOff, iconName, onClick)
 		local button = new("TextButton", {
-			Position = Dim2(1, -Metrics.Pad - xOff, 0, Metrics.Pad - 4), AnchorPoint = Vec2(1, 0),
+			Position = Dim2(1, -Metrics.Pad - xOff, 0, floor((Metrics.HeaderY - 24) / 2)), AnchorPoint = Vec2(1, 0),
 			Size = Offset(24, 24), Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0, Bg = "Background", ZIndex = 6,
 		}, root)
 		interactive(button, "Background", "HoveredElement")
@@ -3552,6 +3833,9 @@ function Angel.new(options)
 	win:_buildSearch()
 	win:_buildUnloadMenu()
 	win:BuildSettings()
+	-- Apply the startup size once so a window created narrower than CollapseWidth starts
+	-- with the collapsed sidebar and matching column widths.
+	win:_applySize(startW, startH)
 	if options.Resizable ~= false then win:_buildResize() end
 	win:_placeOverlays()
 	table.insert(win.Connections, screen:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() win:_placeOverlays() end))
@@ -3646,6 +3930,23 @@ function Angel.new(options)
 			if win.WatermarkUpdate then win.WatermarkUpdate() end
 		end
 		if win.OpenDropdown then win.OpenDropdown.Follow() end
+		-- Rainbows advance independently of the picker popup, at a steady 30 steps a second.
+		if #win.Rainbows > 0 then
+			win.RainbowAcc += dt
+			if win.RainbowAcc >= 1 / 30 then
+				local step = win.RainbowAcc
+				win.RainbowAcc = 0
+				for index = #win.Rainbows, 1, -1 do
+					local color = win.Rainbows[index]
+					if not color.Rainbow then
+						table.remove(win.Rainbows, index)
+					else
+						color.RainbowHue = (color.RainbowHue + step * 0.25) % 1
+						color:Set(Color3.fromHSV(color.RainbowHue, color.RainbowS or 1, color.RainbowV or 1), color.Alpha, false, true)
+					end
+				end
+			end
+		end
 		if win.CurrentTab then
 			for _, column in win.CurrentTab.Columns do
 				local y = column.Scroll.CanvasPosition.Y
