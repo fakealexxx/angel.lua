@@ -3,7 +3,6 @@ local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local HttpService = game:GetService("HttpService")
 local ContentProvider = game:GetService("ContentProvider")
-local SoundService = game:GetService("SoundService")
 local Vec2, Dim2 = Vector2.new, UDim2.new
 local Offset = UDim2.fromOffset
 local RGB = Color3.fromRGB
@@ -16,7 +15,7 @@ local Metrics = {
 	WindowW = 780, WindowH = 560, MinWindowW = 560, MinWindowH = 470, SidebarW = 181, ContentX = 182, ColumnW = 284, CollapseWidth = 640, SidebarWMin = 47,
 	TabW = 157, TabH = 32, TabPitch = 36, CategoryToTab = 27, TabToCategory = 27, CategoryPitch = 22, FirstCategory = 58,
 	Row = 18, HeaderH = 26, HeaderDescH = 46, ProfileH = 54, HeaderY = 46, ContentFooterH = 28, SidebarHeaderH = 46,
-	SubTabH = 24, SubTabPitch = 26, SubTabIndent = 22,
+	SubTabH = 32, SubTabPitch = 36, SubTabIndent = 22,
 	DividerH = 9, SliderH = 38, DropdownH = 52, InputH = 30, ButtonH = 32, ListRowH = 26,
 	ToggleW = 32, ToggleH = 18, ToggleKnob = 12, Knob = 13, PickerKnob = 10, TrackH = 11, TrackY = 27, TrackInset = 6,
 	ChipH = 18, ValueChipH = 19, Swatch = 16, ChipGap = 2,
@@ -2377,8 +2376,8 @@ function Tab:Subtab(options)
 		local color = function()
 			return (self.Active == subtab or subtab.Hovering) and Current.Text or Current.InactiveText
 		end
-		local icon = makeIcon(button, options.Icon or "cube", 12, color, "Inline", { Position = Offset(8, floor((rowH - 12) / 2)) })
-		local text = label(button, { Text = options.Name, TextSize = 12, X = 24, RowH = rowH, Fg = color, Right = 8, Truncate = Enum.TextTruncate.AtEnd })
+		local icon = makeIcon(button, options.Icon or "cube", 16, color, "Inline", { Position = Offset(6, floor((rowH - 16) / 2)) })
+		local text = label(button, { Text = options.Name, TextSize = 13, X = 33, RowH = rowH, Fg = color, Right = 6, Truncate = Enum.TextTruncate.AtEnd })
 		subtab.Button, subtab.Icon, subtab.Text, subtab.Stroke = button, icon, text, stroke
 		function subtab.Paint()
 			local active = self.Active == subtab
@@ -2693,36 +2692,12 @@ function Window:SetHotkeyActive(object, active)
 	end
 end
 
--- One soft built-in ping for toasts: brighter for confirmations, lower and gentler for warnings.
-function Window:_playNotifySound(warning)
-	if self.NotifySound == false then return end
-	if self.NotifySound == nil then
-		local ok, sound = pcall(function()
-			local inst = Instance.new("Sound")
-			inst.Name = "AngelNotify"
-			inst.SoundId = "rbxasset://sounds/electronicpingshort.wav"
-			inst.Volume = 0.35
-			inst.Parent = SoundService
-			return inst
-		end)
-		if not ok or not sound then
-			self.NotifySound = false
-			return
-		end
-		self.NotifySound = sound
-	end
-	local sound = self.NotifySound
-	pcall(function()
-		sound.PlaybackSpeed = warning and 0.82 or 1.18
-		sound.TimePosition = 0
-		sound:Play()
-	end)
-end
-
 function Window:Notify(options)
 	if type(options) == "string" then options = { Text = options } end
-	if options.Sound ~= false then self:_playNotifySound(options.Icon == "x") end
-	local frame = new("Frame", { Bg = "Background", Size = Offset(60, 28), Radius = Metrics.FloatRadius, Border = "Outline", Visible = false }, self.Notifications)
+	local frame = new("Frame", {
+		Bg = "Background", AnchorPoint = Vec2(1, 1), Size = Offset(60, 28), Radius = Metrics.FloatRadius,
+		Border = "Outline", Visible = false,
+	}, self.Notifications)
 	makeIcon(frame, options.Icon or "check", 14, "Text", "Background", { Position = Offset(8, 7) })
 	local text = label(frame, { Text = options.Text, TextSize = 12, X = 28, RowH = 28, W = 340, Truncate = Enum.TextTruncate.AtEnd })
 	local entry = { Frame = frame, Fader = newFader(frame) }
@@ -2730,22 +2705,22 @@ function Window:Notify(options)
 	text:GetPropertyChangedSignal("TextBounds"):Connect(fit)
 	fit()
 	table.insert(self.NotifyStack, 1, entry)
+	-- Newest toast sits in the bottom-right corner; older ones stack upward and slide in from the right.
 	local function stack()
-		local count = #self.NotifyStack
 		for index, item in self.NotifyStack do
-			local y = (count - index) * 36
+			local y = (index - 1) * 36
 			if not item.Placed then
 				item.Placed = true
-				item.Frame.Position = Offset(-36, y)
+				item.Frame.Position = Dim2(1, 36, 1, -y)
 			end
-			animate(item.Frame, "Position", Offset(0, y), "Settle")
+			animate(item.Frame, "Position", Dim2(1, 0, 1, -y), "Settle")
 		end
 	end
 	function entry.Dismiss()
 		if entry.Gone then return end
 		entry.Gone = true
 		table.remove(self.NotifyStack, table.find(self.NotifyStack, entry))
-		animate(frame, "Position", Offset(-36, frame.Position.Y.Offset), "Smooth")
+		animate(frame, "Position", Dim2(1, 36, 1, frame.Position.Y.Offset), "Smooth")
 		entry.Fader:Hide(function() frame:Destroy() end)
 		stack()
 	end
@@ -4136,7 +4111,6 @@ function Window:Destroy()
 	table.clear(self.Rainbows)
 	table.clear(self.TooltipOwners)
 	if self.BlurEffect then pcall(self.BlurEffect.Destroy, self.BlurEffect) end
-	if self.NotifySound then pcall(function() self.NotifySound:Destroy() end) end
 	table.clear(self.GlassTargets)
 	table.clear(Bound)
 	table.clear(ByKey)
@@ -4360,7 +4334,10 @@ function Angel.new(options)
 	win.DragLayer = new("Frame", { Name = "Drag", Size = Dim2(1, 0, 1, 0), ZIndex = 30 }, screen)
 	win.Popups = new("Frame", { Name = "Popups", Size = Dim2(1, 0, 1, 0), ZIndex = 40 }, screen)
 	win.Dropdowns = new("Frame", { Name = "Dropdowns", Size = Dim2(1, 0, 1, 0), ZIndex = 45 }, screen)
-	win.Notifications = new("Frame", { Name = "Notifications", Position = Offset(16, 16), Size = Offset(400, 600), ZIndex = 50 }, screen)
+	win.Notifications = new("Frame", {
+		Name = "Notifications", AnchorPoint = Vec2(1, 1), Position = Dim2(1, -16, 1, -16),
+		Size = Offset(400, 600), ZIndex = 50,
+	}, screen)
 
 	win:_buildWatermark(options)
 	win:_buildWatermarkMenu()
