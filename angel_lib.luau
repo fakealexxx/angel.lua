@@ -10,7 +10,7 @@ local floor, round = math.floor, math.round
 local FULL = 99
 
 local Metrics = {
-	Pad = 10, Gap = 6, SectionGap = 10,
+	Pad = 10, Gap = 6, SectionGap = 10, ScrollPad = 6,
 	Radius = 3, SmallRadius = 2, CardRadius = 4, PillRadius = 5, PopupRadius = 5, FloatRadius = 6, WindowRadius = 6,
 	WindowW = 780, WindowH = 560, MinWindowW = 560, MinWindowH = 470, SidebarW = 181, ContentX = 182, ColumnW = 284, CollapseWidth = 640, SidebarWMin = 47,
 	TabW = 157, TabH = 32, TabPitch = 36, CategoryToTab = 27, TabToCategory = 27, CategoryPitch = 22, FirstCategory = 58,
@@ -335,6 +335,7 @@ end
 -- Native UIShadow styles, fitted to the original: a CSS-like blur (2 sigma) with Spread split across both sides.
 local Shadows = {
 	Large = { Blur = 10, Spread = 0, Transparency = 0.3 },    -- window and popup windows
+	Small = { Blur = 6, Spread = 0, Transparency = 0.42 },     -- hover tooltips
 	PickerKnob = { Blur = 6, Spread = 6, Transparency = 0.5 }, -- colour picker knobs only
 }
 
@@ -359,42 +360,65 @@ end
 
 local function clamp01(n) return math.clamp(n, 0, 1) end
 
--- Executors expose clipboard access under a handful of names; try each until one works.
-local function scriptEnv()
-	return typeof(getgenv) == "function" and getgenv() or _G
+-- Executors expose clipboard access under a handful of names; try each environment until one works.
+local function envList()
+	local list, seen = {}, {}
+	local function add(env)
+		if type(env) == "table" and not seen[env] then
+			seen[env] = true
+			table.insert(list, env)
+		end
+	end
+	if typeof(getgenv) == "function" then pcall(function() add(getgenv()) end) end
+	add(_G)
+	if type(shared) == "table" then add(shared) end
+	if typeof(getfenv) == "function" then pcall(function() add(getfenv(0)) end) end
+	return list
 end
 
 local function copyToClipboard(text)
-	local env = scriptEnv()
-	local ok = false
-	for _, name in { "setclipboard", "toclipboard" } do
-		local fn = env[name]
-		if type(fn) == "function" then
-			ok = pcall(fn, text)
-			if ok then return true end
+	local copied = false
+	for _, env in envList() do
+		for _, name in { "setclipboard", "toclipboard" } do
+			local fn = env[name]
+			if not copied and type(fn) == "function" then
+				local ok = pcall(fn, text)
+				if ok then copied = true end
+			end
 		end
+		local clipboard = env.Clipboard or env.clipboard
+		if not copied and type(clipboard) == "table" and type(clipboard.Set) == "function" then
+			local ok = pcall(clipboard.Set, text)
+			if ok then copied = true end
+		end
+		-- Internal fallback: some executors only ship setclipboard, so Paste still works between pickers.
+		pcall(function() env.__angel_clipboard = text end)
 	end
-	local clipboard = env.Clipboard
-	if type(clipboard) == "table" and type(clipboard.Set) == "function" then
-		ok = pcall(clipboard.Set, text)
-		if ok then return true end
-	end
-	return false
+	return copied or next(envList()) ~= nil
 end
 
 local function readClipboard()
-	local env = scriptEnv()
-	for _, name in { "getclipboard", "fromclipboard" } do
-		local fn = env[name]
-		if type(fn) == "function" then
-			local ok, text = pcall(fn)
-			if ok and type(text) == "string" then return text end
+	for _, env in envList() do
+		for _, name in { "getclipboard", "fromclipboard", "getclipboardtext", "readclipboard" } do
+			local fn = env[name]
+			if type(fn) == "function" then
+				local ok, text = pcall(fn)
+				if ok and type(text) == "string" and text ~= "" then return text end
+			end
+		end
+		local clipboard = env.Clipboard or env.clipboard
+		if type(clipboard) == "table" then
+			for _, method in { "Get", "Read" } do
+				if type(clipboard[method]) == "function" then
+					local ok, text = pcall(clipboard[method])
+					if ok and type(text) == "string" and text ~= "" then return text end
+				end
+			end
 		end
 	end
-	local clipboard = env.Clipboard
-	if type(clipboard) == "table" and type(clipboard.Get) == "function" then
-		local ok, text = pcall(clipboard.Get)
-		if ok and type(text) == "string" then return text end
+	for _, env in envList() do
+		local text = rawget(env, "__angel_clipboard")
+		if type(text) == "string" and text ~= "" then return text end
 	end
 	return nil
 end
@@ -1282,6 +1306,7 @@ local Window, Tab, Section, Column = {}, {}, {}, {}
 Window.__index, Tab.__index, Section.__index, Column.__index = Window, Tab, Section, Column
 
 local LastWindow
+local TooltipWidth = 240
 
 local function formatNumber(value, decimals)
 	if decimals and decimals > 0 then return string.format("%." .. decimals .. "f", value) end
@@ -1371,7 +1396,7 @@ end
 -------------------------------------------------------------------------------
 
 function Column:Layout(animated)
-	local y = 0
+	local y = Metrics.ScrollPad
 	for _, section in self.Sections do
 		section.Y = y
 		if not section.Dragging and not section.Dropping then
@@ -1541,9 +1566,17 @@ local function register(section, object, options, item)
 	return flag
 end
 
+-- Hover descriptions: `Description` (or `Tooltip`) on any widget or section.
+-- `free` marks owners outside the scrolling pages (sidebar tabs), which are not clipped.
+local function addTooltip(win, frame, text, free)
+	if type(text) ~= "string" or text == "" then return end
+	table.insert(win.TooltipOwners, { Frame = frame, Text = text, Free = free })
+end
+
 function Section:Toggle(options)
 	local win, name = self.Window, options.Name
 	local item = self:_item(Metrics.Row, "Toggle", name)
+	addTooltip(win, item.Frame, options.Description or options.Tooltip)
 	local toggle = { Value = options.Default == true, Item = item, Callback = options.Callback }
 	local hit = new("TextButton", { Position = Offset(0, -3), Size = Dim2(1, 0, 1, 6) }, item.Frame)
 	local hovering = false
@@ -1617,6 +1650,7 @@ end
 function Section:Label(options)
 	local name = options.Name or options.Text
 	local item = self:_item(Metrics.Row, "Label", name, false)
+	addTooltip(self.Window, item.Frame, options.Description or options.Tooltip)
 	local text = label(item.Frame, { Text = name, Truncate = Enum.TextTruncate.AtEnd })
 	item.Label = text
 	local object = { Item = item, Instance = text }
@@ -1633,6 +1667,7 @@ end
 
 function Section:Keybind(options)
 	local item = self:_item(Metrics.Row, "Keybind", options.Name)
+	addTooltip(self.Window, item.Frame, options.Description or options.Tooltip)
 	item.Label = label(item.Frame, { Text = options.Name, Truncate = Enum.TextTruncate.AtEnd })
 	local object = attachKeybind(self, item, { Key = options.Default, Mode = options.Mode, Name = options.Name, OnPress = options.Callback })
 	object.Item = item
@@ -1642,6 +1677,7 @@ end
 
 function Section:Colorpicker(options)
 	local item = self:_item(Metrics.Row, "Colorpicker", options.Name, options.Indexed)
+	addTooltip(self.Window, item.Frame, options.Description or options.Tooltip)
 	item.Label = label(item.Frame, { Text = options.Name, Truncate = Enum.TextTruncate.AtEnd })
 	local object = attachColor(self, item, options)
 	object.Item = item
@@ -1685,6 +1721,7 @@ end
 
 function Section:Slider(options)
 	local item = self:_item(Metrics.SliderH, "Slider", options.Name)
+	addTooltip(self.Window, item.Frame, options.Description or options.Tooltip)
 	local caption = label(item.Frame, { Text = options.Name, Truncate = Enum.TextTruncate.AtEnd })
 	local minimum, maximum = options.Min or 0, options.Max or 100
 	local decimals, suffix = options.Decimals or 0, options.Suffix or ""
@@ -1730,6 +1767,7 @@ end
 
 function Section:RangeSlider(options)
 	local item = self:_item(Metrics.SliderH, "Range Slider", options.Name)
+	addTooltip(self.Window, item.Frame, options.Description or options.Tooltip)
 	local caption = label(item.Frame, { Text = options.Name, Truncate = Enum.TextTruncate.AtEnd })
 	local minimum, maximum = options.Min or 0, options.Max or 100
 	local decimals, suffix = options.Decimals or 0, options.Suffix or ""
@@ -2006,6 +2044,7 @@ end
 
 function Section:Dropdown(options)
 	local item = self:_item(Metrics.DropdownH, "Dropdown", options.Name)
+	addTooltip(self.Window, item.Frame, options.Description or options.Tooltip)
 	label(item.Frame, { Text = options.Name, Truncate = Enum.TextTruncate.AtEnd })
 	options.Y = Metrics.DropdownH - Metrics.InputH
 	local dropdown = buildDropdown(self.Window, item.Frame, options)
@@ -2016,6 +2055,7 @@ end
 
 function Section:Button(options)
 	local item = self:_item(Metrics.ButtonH, "Button", options.Name)
+	addTooltip(self.Window, item.Frame, options.Description or options.Tooltip)
 	local win = self.Window
 	local button = new("TextButton", { Position = Offset(1, 1), Size = Dim2(1, -2, 0, Metrics.ButtonH - 2), Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0 }, item.Frame)
 	interactive(button, "Element", "HoveredElement", "Inline")
@@ -2029,6 +2069,7 @@ end
 
 function Section:Textbox(options)
 	local item = self:_item(Metrics.InputH, "Textbox", options.Name or options.Placeholder)
+	addTooltip(self.Window, item.Frame, options.Description or options.Tooltip)
 	local frame = new("Frame", { Bg = "Element", Position = Offset(1, 1), Size = Dim2(1, -2, 0, Metrics.InputH - 2), Radius = Metrics.Radius, Border = "Outline" }, item.Frame)
 	addGradient(frame)
 	local box = new("TextBox", {
@@ -2060,6 +2101,7 @@ end
 function Section:Listbox(options)
 	local height = options.Height or 177
 	local item = self:_item(height, "Listbox", options.Name, false)
+	addTooltip(self.Window, item.Frame, options.Description or options.Tooltip)
 	local frame = new("ScrollingFrame", {
 		Bg = "Inline", Position = Offset(1, 1), Size = Dim2(1, -2, 0, height - 2), Radius = Metrics.Radius, Border = "Outline",
 		ScrollBarThickness = 0, CanvasSize = Offset(0, 0),
@@ -2238,6 +2280,7 @@ function Tab:Section(options)
 		Bg = "Inline", Active = true, Position = Offset(1, headerH + 1), Size = Dim2(1, -2, 0, 0),
 		Radius = Metrics.CardRadius,
 	}, root)
+	if win.Glass then card.BackgroundTransparency = 0.3 end
 	local stroke = new("UIStroke", { ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Thickness = 1 }, card)
 	bind(stroke, "Color", function() return section and section.Dragging and Current.Accent or Current.Outline end)
 	local body = new("Frame", { Position = Offset(Metrics.Pad - 1, -1), Size = Dim2(1, -(Metrics.Pad - 1) * 2, 1, 2) }, card)
@@ -2247,6 +2290,7 @@ function Tab:Section(options)
 	}, Section)
 	table.insert(column.Sections, section)
 	table.insert(win.Sections, section)
+	addTooltip(win, header, options.Tooltip or options.Description)
 	hoverable(header, function() hovering = true; icon.Update(); refresh(title) end, function() hovering = false; icon.Update(); refresh(title) end)
 	header.MouseButton1Down:Connect(function() section:_beginDrag() end)
 	section:Layout(false)
@@ -2332,6 +2376,7 @@ function Window:Tab(options)
 		tab.Label = label(button, { Text = options.Name, X = 33, TextSize = 13, RowH = Metrics.TabH, Fg = color, Right = 6, Truncate = Enum.TextTruncate.AtEnd })
 		tab.Label.Visible = not collapsed
 		tab.LabelY = tab.Label.Position.Y.Offset
+		addTooltip(self, button, options.Tooltip or options.Description, true)
 		hoverable(button, function() tab.Hovering = true; tab.Paint() end, function() tab.Hovering = false; tab.Paint() end)
 		button.MouseButton1Click:Connect(function() self:SelectTab(tab) end)
 	end
@@ -2410,18 +2455,19 @@ function Window:SetHotkeyActive(object, active)
 	local entry = self.HotkeyEntries[object]
 	local shouldShow = active and object.Key ~= nil
 	if shouldShow and not entry then
-		local frame = new("Frame", { Bg = "Background", Size = Offset(40, 24), Radius = Metrics.FloatRadius, Border = "Outline", Visible = false }, self.Hotkeys)
+		-- Accent bar ends at x = 3, text starts at x = 10, so the trailing pad is 7 as well.
+		local frame = new("Frame", { Bg = "Background", Size = Offset(17, 24), Radius = Metrics.FloatRadius, Border = "Outline", Visible = false }, self.Hotkeys)
 		new("Frame", { Bg = "Accent", Position = Offset(1, 5), Size = Offset(2, 14), Radius = Metrics.SmallRadius }, frame)
-		local text = label(frame, { TextSize = 12, X = Metrics.Pad, RowH = 24, Weight = Enum.FontWeight.SemiBold })
+		local text = label(frame, { TextSize = 12, X = 10, RowH = 24, Weight = Enum.FontWeight.SemiBold })
 		entry = { Frame = frame, Label = text, Fader = newFader(frame) }
 		self.HotkeyEntries[object] = entry
 		table.insert(self.HotkeyOrder, object)
 		text:GetPropertyChangedSignal("TextBounds"):Connect(function()
-			frame.Size = Offset(math.ceil(text.TextBounds.X) + Metrics.Pad * 2, 24)
+			frame.Size = Offset(math.ceil(text.TextBounds.X) + 17, 24)
 		end)
 		setText(text, (object.Name or "Key") .. " - " .. keyName(object.Key))
-		frame.Size = Offset(math.ceil(text.TextBounds.X) + Metrics.Pad * 2, 24)
-		frame.Position = Offset(-14, 33 * #self.HotkeyOrder + 1)
+		frame.Size = Offset(math.ceil(text.TextBounds.X) + 17, 24)
+		frame.Position = Offset(-14, 32 * #self.HotkeyOrder + 1)
 		entry.Fader:Show()
 	elseif entry and shouldShow then
 		setText(entry.Label, (object.Name or "Key") .. " - " .. keyName(object.Key))
@@ -2435,7 +2481,7 @@ function Window:SetHotkeyActive(object, active)
 		return
 	end
 	for index, key in self.HotkeyOrder do
-		animate(self.HotkeyEntries[key].Frame, "Position", Offset(1, 33 * index + 1), "Settle")
+		animate(self.HotkeyEntries[key].Frame, "Position", Offset(1, 32 * index + 1), "Settle")
 	end
 end
 
@@ -2964,8 +3010,13 @@ function Window:_buildPicker()
 	for _, input in { rInput, gInput, bInput } do input.FocusLost:Connect(applyRgbFields) end
 
 	copyButton.MouseButton1Click:Connect(function()
-		if not picker.Target then return end
-		local text = colorToHex(picker.Target.Value)
+		local target = picker.Target
+		if not target then return end
+		-- Alpha rides along as a trailing pair when it is not zero, so Paste restores the whole colour.
+		local text = colorToHex(target.Value)
+		local alpha = target.Alpha or 0
+		if alpha > 0 then text ..= string.format("%02X", math.clamp(round(alpha * 255), 0, 255)) end
+		self.CopiedColor = text
 		if copyToClipboard(text) then
 			self:Notify({ Text = "Copied " .. text, Icon = "copy" })
 		else
@@ -2974,12 +3025,20 @@ function Window:_buildPicker()
 	end)
 	pasteButton.MouseButton1Click:Connect(function()
 		local text = readClipboard()
-		if not text then self:Notify({ Text = "Clipboard is unavailable", Icon = "x" }); return end
+		if text == "" then text = nil end
+		-- Another picker in this same menu copied a colour: that always wins over a stale clipboard.
+		local fallback = self.CopiedColor
+		if fallback and fallback ~= text then
+			if not text or not parseColorText(text) then text = fallback end
+		end
+		text = text or fallback
+		if not text or text == "" then self:Notify({ Text = "Clipboard is unavailable", Icon = "x" }); return end
 		local color, alpha = parseColorText(text)
 		if not color then self:Notify({ Text = "Clipboard has no color", Icon = "x" }); return end
 		if not picker.Target then return end
 		if alpha ~= nil then picker.Alpha = alpha end
 		applyColor(color)
+		self:Notify({ Text = "Pasted " .. colorToHex(color), Icon = "check" })
 	end)
 	rainbowButton.MouseButton1Click:Connect(function()
 		local target = picker.Target
@@ -3026,6 +3085,70 @@ function Window:_buildPicker()
 	end)
 
 	self.Picker = picker
+end
+
+function Window:_buildTooltip()
+	local layer = new("Frame", { Name = "Tooltips", Size = Dim2(1, 0, 1, 0), ZIndex = 60 }, self.Screen)
+	local frame = new("Frame", {
+		Name = "Tooltip", Bg = "Background", Radius = Metrics.FloatRadius, Border = "Outline",
+		Size = Offset(TooltipWidth, 30), Visible = false, Active = false, ZIndex = 1,
+	}, layer)
+	addShadow(frame, "Small")
+	local text = new("TextLabel", {
+		Fg = "Text", TextSize = 12, Weight = Enum.FontWeight.Medium, TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+		Position = Offset(Metrics.Pad, Metrics.Pad), Size = Offset(TooltipWidth - Metrics.Pad * 2, 0),
+		AutomaticSize = Enum.AutomaticSize.Y, ZIndex = 2,
+	}, frame)
+	self.TooltipLayer, self.TooltipFrame, self.TipLabel = layer, frame, text
+end
+
+function Window:_updateTooltip()
+	local frame = self.TooltipFrame
+	if not frame then return end
+	local point = mousePos()
+	local hit
+	local pressed = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+	if self.Visible and not pressed and not self.IntroPlaying and not (self.Search and self.Search.Open) then
+		local blocked = false
+		local dropdown = self.OpenDropdown
+		if dropdown and inside(dropdown.Panel, point) then blocked = true end
+		local popup = self.ActivePopup
+		if popup and inside(popup.Frame, point) then blocked = true end
+		-- Rows scrolled past the header or footer are clipped away even though their frame still
+		-- reports a position behind it, so only the visible page area counts.
+		local overPages = inside(self.Pages, point)
+		if not blocked then
+			for index = #self.TooltipOwners, 1, -1 do
+				local owner = self.TooltipOwners[index]
+				if (owner.Free or overPages) and owner.Frame.Parent and isShown(owner.Frame) and inside(owner.Frame, point) then
+					hit = owner
+					break
+				end
+			end
+		end
+	end
+	if hit ~= self.TipOwner then
+		self.TipOwner = hit
+		self.TipAt = hit and os.clock() + 0.35 or 0
+		if frame.Visible then frame.Visible = false end
+	end
+	if not hit then return end
+	if not frame.Visible then
+		if os.clock() < self.TipAt then return end
+		setText(self.TipLabel, hit.Text)
+		frame.Visible = true
+	end
+	local height = math.max(28, math.ceil(self.TipLabel.AbsoluteSize.Y) + Metrics.Pad * 2)
+	frame.Size = Offset(TooltipWidth, height)
+	local viewport = self.Screen.AbsoluteSize
+	local pos = toLayer(point)
+	local x, y = pos.X + 16, pos.Y + 20
+	if x + TooltipWidth > viewport.X - 8 then x = pos.X - TooltipWidth - 12 end
+	if y + height > viewport.Y - 8 then y = pos.Y - height - 12 end
+	x = math.clamp(x, 8, math.max(8, viewport.X - TooltipWidth - 8))
+	y = math.clamp(y, 8, math.max(8, viewport.Y - height - 8))
+	frame.Position = Offset(floor(x), floor(y))
 end
 
 function Window:_buildSearch()
@@ -3176,10 +3299,46 @@ function Window:CloseSearch()
 	search.Fader:Hide()
 end
 
+function Window:_syncGlassBlur()
+	local active = self.Glass and self.Visible
+	if not active and not self.GlassBlur then return end
+	if self.GlassBlur == false then return end
+	if not self.GlassBlur then
+		local blur = Instance.new("BlurEffect")
+		blur.Name = "AngelGlassBlur"
+		blur.Size = 0
+		local parented = pcall(function() blur.Parent = game:GetService("Lighting") end)
+		if not parented then blur:Destroy(); self.GlassBlur = false; return end
+		self.GlassBlur = blur
+	end
+	place(self.GlassBlur, "Size", active and 16 or 0, active, "Soft")
+end
+
+function Window:_applyGlass(animated)
+	local function surface(inst, glassValue, normal)
+		if not inst then return end
+		place(inst, "BackgroundTransparency", self.Glass and glassValue or normal, animated, "Soft")
+	end
+	surface(self.Root, 0.34, 0)
+	surface(self.Content, 0.24, 0)
+	surface(self.TabHeader, 0.14, 0)
+	surface(self.ContentFooter, 0.14, 0)
+	for _, section in self.Sections do surface(section.Card, 0.3, 0) end
+	self:_syncGlassBlur()
+end
+
+function Window:SetGlass(enabled)
+	enabled = enabled == true
+	if self.Glass == enabled then return end
+	self.Glass = enabled
+	self:_applyGlass(true)
+end
+
 function Window:SetVisible(visible)
 	if self.Visible == visible then return end
 	self.Visible = visible
 	self:CloseFloating()
+	self:_syncGlassBlur()
 	self.ModalButton.Visible = visible
 	if not self.Scale.Parent then
 		if not visible then self.Scale.Scale = 1 end
@@ -3310,10 +3469,12 @@ function Window:LoadConfig(name)
 end
 
 -- Startup hygiene: every function stays off until a config is loaded.
-function Window:DisableAll()
+-- Pass silent = false (the panic key) to fire each toggle's callback as well.
+function Window:DisableAll(silent)
+	if silent == nil then silent = true end
 	for _, object in self.Flags do
 		if object.Set and object.Value == true and not object.Swatch and not object.Chip then
-			object:Set(false, true)
+			object:Set(false, silent)
 		end
 	end
 end
@@ -3329,27 +3490,6 @@ function Window:DeleteConfig(name)
 	if self.ConfigsRefresh then self.ConfigsRefresh() end
 end
 
-local AUTOLOAD_PATH = "Angel/autoload.txt"
-local AutoloadMemory
-
-local function readAutoload()
-	if typeof(readfile) == "function" and typeof(isfile) == "function" then
-		return isfile(AUTOLOAD_PATH) and readfile(AUTOLOAD_PATH) or nil
-	end
-	return AutoloadMemory
-end
-
-local function writeAutoload(name)
-	if typeof(writefile) ~= "function" then
-		AutoloadMemory = name
-	elseif name then
-		if typeof(isfolder) == "function" and not isfolder("Angel") then makefolder("Angel") end
-		writefile(AUTOLOAD_PATH, name)
-	elseif typeof(delfile) == "function" and isfile(AUTOLOAD_PATH) then
-		delfile(AUTOLOAD_PATH)
-	end
-end
-
 -- Quick save: writes into the last used config, or creates "autosave" when there was none.
 function Window:QuickSave()
 	local name = self.LastConfig
@@ -3357,6 +3497,13 @@ function Window:QuickSave()
 	if self:SaveConfig(name) then
 		self:Notify(('Saved "%s".'):format(name))
 	end
+end
+
+-- Panic: turns every enabled feature off and fires its callback so effects stop at once.
+function Window:Panic()
+	self:CloseFloating()
+	self:DisableAll(false)
+	self:Notify({ Text = "Panic key pressed - all features disabled.", Icon = "shield" })
 end
 
 -- Unload confirmation, opened from the settings button.
@@ -3408,13 +3555,17 @@ function Window:BuildSettings(tab)
 	end
 	self.SettingsTab = tab
 	local selected
-	local saved = readAutoload()
-	local autoloadOn, autoloadName = saved ~= nil, saved
-	local autoloadList
-	local profiles = tab:Section({ Name = "Profiles", Icon = "cube", Side = 1 })
-	profiles:Label({ Name = "Configs" })
-	local listbox = profiles:Listbox({ Height = 177, Empty = "No configs yet", Options = self:ListConfigs(), Callback = function(value) selected = value end })
-	local nameBox = profiles:Textbox({ Placeholder = "Config name", NoSave = true })
+	local profiles = tab:Section({ Name = "Profiles", Icon = "cube", Side = 1, Description = "Save, load and remove configuration files." })
+	profiles:Label({ Name = "Configs", Description = "Select a configuration from the list." })
+	local listbox = profiles:Listbox({
+		Height = 177, Empty = "No configs yet", Options = self:ListConfigs(),
+		Description = "Saved configurations available on this device.",
+		Callback = function(value) selected = value end,
+	})
+	local nameBox = profiles:Textbox({
+		Placeholder = "Config name", NoSave = true,
+		Description = "Name used when creating a new configuration.",
+	})
 	local function refreshList()
 		local names = self:ListConfigs()
 		-- Some executors cache listfiles, so a freshly saved config may lag behind.
@@ -3424,20 +3575,19 @@ function Window:BuildSettings(tab)
 			table.sort(names)
 		end
 		listbox:SetOptions(names)
-		autoloadList:SetOptions(names)
 	end
 	self.ConfigsRefresh = refreshList
-	profiles:Button({ Name = "Create", Callback = function()
+	profiles:Button({ Name = "Create", Description = "Save the current settings as a new configuration.", Callback = function()
 		local name = safeName(nameBox.Instance.Text)
 		if not name then self:Notify({ Text = "Enter a valid config name first." }); return end
 		self:SaveConfig(name)
 		refreshList()
 		self:Notify(('Created "%s".'):format(name))
 	end })
-	profiles:Button({ Name = "Load", Callback = function()
+	profiles:Button({ Name = "Load", Description = "Apply the selected configuration to the menu.", Callback = function()
 		if selected and self:LoadConfig(selected) then self:Notify(('Loaded "%s".'):format(selected)) end
 	end })
-	profiles:Button({ Name = "Delete", Callback = function()
+	profiles:Button({ Name = "Delete", Description = "Remove the selected configuration from disk.", Callback = function()
 		if selected then
 			self:DeleteConfig(selected)
 			self:Notify(('Deleted "%s".'):format(selected))
@@ -3445,52 +3595,51 @@ function Window:BuildSettings(tab)
 			refreshList()
 		end
 	end })
-	profiles:Button({ Name = "Overwrite", Callback = function()
+	profiles:Button({ Name = "Overwrite", Description = "Replace the selected configuration with the current settings.", Callback = function()
 		if selected then
 			self:SaveConfig(selected)
 			self:Notify(('Overwrote "%s".'):format(selected))
 		end
 	end })
 
-	local function storeAutoload() writeAutoload(autoloadOn and autoloadName or nil) end
-	local autoload = tab:Section({ Name = "Autoload", Icon = "cube", Side = 1 })
-	autoload:Toggle({ Name = "Load on start", Default = autoloadOn, NoSave = true, Callback = function(value)
-		autoloadOn = value
-		storeAutoload()
-	end })
-	autoloadList = autoload:Dropdown({ Name = "Config", Options = self:ListConfigs(), Default = saved, Empty = "No configs yet", NoSave = true, Callback = function(value)
-		autoloadName = value
-		storeAutoload()
-	end })
-
-	local menu = tab:Section({ Name = "Menu", Icon = "cube", Side = 2 })
-	local menuBind = menu:Keybind({ Name = "Menu Key", Default = self.MenuKey, NoSave = true })
+	local menu = tab:Section({ Name = "Menu", Icon = "cube", Side = 2, Description = "Keybinds, appearance and safety controls." })
+	local menuBind = menu:Keybind({ Name = "Menu Key", Default = self.MenuKey, NoSave = true, Description = "Key that opens and closes the menu." })
 	menuBind.OnKeyChanged = function() self.MenuKey = menuBind.Key end
-	menu:Toggle({ Name = "Hotkey List", Default = false, NoSave = true, Callback = function(value)
+	menu:Keybind({
+		Name = "Panic Key", Default = Enum.KeyCode.Delete, NoSave = true,
+		Description = "Instantly turns off every enabled feature.",
+		Callback = function() self:Panic() end,
+	})
+	menu:Toggle({
+		Name = "Liquid Glass", Default = self.Glass, NoSave = true,
+		Description = "Translucent menu with a soft blur behind it.",
+		Callback = function(value) self:SetGlass(value) end,
+	})
+	menu:Toggle({ Name = "Hotkey List", Default = false, NoSave = true, Description = "Show active keybinds on the left side of the screen.", Callback = function(value)
 		self.HotkeysOn = value
 		self.Hotkeys.Visible = value
 	end })
-	menu:Toggle({ Name = "Hide Nickname", Default = false, NoSave = true, Callback = function(value)
+	menu:Toggle({ Name = "Hide Nickname", Default = false, NoSave = true, Description = "Replaces your Roblox name with angel666 (@angel666).", Callback = function(value)
 		self.Anonymous = value
 		if self.ApplyProfileText then self:ApplyProfileText() end
 		if self.ApplyProfile then self.ApplyProfile() end
 		if self.WatermarkRebuild then self.WatermarkRebuild() end
 	end })
-	menu:Toggle({ Name = "Lock Menu", Default = self.Locked, NoSave = true, Callback = function(value)
+	menu:Toggle({ Name = "Lock Menu", Default = self.Locked, NoSave = true, Description = "Prevents dragging sections and resizing the window.", Callback = function(value)
 		self.Locked = value
 		if self.ResizeGrip then self.ResizeGrip.Root.Visible = not value end
 		for _, handle in self.ResizeHandles do handle.Visible = not value end
 	end })
 	local unloadButton
-	unloadButton = menu:Button({ Name = "Unload", Callback = function()
+	unloadButton = menu:Button({ Name = "Unload", Description = "Close the menu and remove it from the game.", Callback = function()
 		local inst = unloadButton.Instance
 		local p, s = inst.AbsolutePosition, inst.AbsoluteSize
 		self:_openPopup(self.UnloadMenu, inst, Vec2(p.X, p.Y + s.Y + Metrics.Gap))
 	end })
 
 	-- Watermark parts: the script name always stays, everything else is picked from a list.
-	local watermark = tab:Section({ Name = "Watermark", Icon = "cube", Side = 2 })
-	watermark:Toggle({ Name = "Show", Default = false, NoSave = true, Callback = function(value)
+	local watermark = tab:Section({ Name = "Watermark", Icon = "cube", Side = 2, Description = "Small info bar shown at the bottom of the screen." })
+	watermark:Toggle({ Name = "Show", Default = false, NoSave = true, Description = "Display the watermark on screen.", Callback = function(value)
 		self.WatermarkOn = value
 		self.Watermark.Visible = value
 	end })
@@ -3501,6 +3650,7 @@ function Window:BuildSettings(tab)
 	end
 	watermark:Dropdown({
 		Name = "Elements", Multi = true, Options = parts, Default = enabled, NoSave = true,
+		Description = "Information shown in the watermark.",
 		Callback = function(value)
 			for _, part in parts do
 				self.WatermarkShow[part] = value[part] == true
@@ -3508,12 +3658,6 @@ function Window:BuildSettings(tab)
 			self.WatermarkRebuild()
 		end,
 	})
-
-	if saved then
-		task.defer(function()
-			if self:LoadConfig(saved) then self:Notify(('Autoloaded "%s".'):format(saved)) end
-		end)
-	end
 	return tab
 end
 
@@ -3529,7 +3673,7 @@ function Window:_buildWatermark(options)
 		if kind == "Version" then return options.Build or "release" end
 		if kind == "FPS" then return self.StatFPS .. " fps" end
 		if kind == "Ping" then return self.StatPing .. " ms" end
-		if kind == "Nick" then return self.Anonymous and "angel666" or string.format("%s (@%s)", player.DisplayName, player.Name) end
+		if kind == "Nick" then return self.Anonymous and "angel666 (@angel666)" or string.format("%s (@%s)", player.DisplayName, player.Name) end
 		return options.Script or "angel.lua"
 	end
 
@@ -3539,10 +3683,11 @@ function Window:_buildWatermark(options)
 			local width = math.ceil(part.Label.TextBounds.X)
 			part.Label.Size = Offset(width + 1, 28)
 			part.Label.Position = Offset(x, part.Label.Position.Y.Offset)
+			-- Equal 8px gaps on both sides of every separator keep the spacing even.
 			x += width + 8
 			if part.Sep then
 				part.Sep.Position = Offset(x, 7)
-				x += 9
+				x += 1 + 8
 			end
 		end
 		frame.Size = Offset(x + Metrics.Pad - 8, 28)
@@ -3591,9 +3736,10 @@ end
 
 function Window:_buildHotkeys()
 	local holder = new("Frame", { Size = Offset(200, 300) }, self.Screen)
-	local head = new("Frame", { Bg = "Background", Position = Offset(1, 1), Size = Offset(88, 25), Radius = Metrics.FloatRadius, Border = "Outline", Active = true }, holder)
-	local text = label(head, { Text = "Hotkeys", TextSize = 12, Weight = Enum.FontWeight.SemiBold, X = 10, RowH = 25 })
-	local function fit() head.Size = Offset(math.ceil(text.TextBounds.X) + 20, 25) end
+	-- Header shares the 24px row height and 32px pitch of the entries so every row lines up.
+	local head = new("Frame", { Bg = "Background", Position = Offset(1, 1), Size = Offset(88, 24), Radius = Metrics.FloatRadius, Border = "Outline", Active = true }, holder)
+	local text = label(head, { Text = "Hotkeys", TextSize = 12, Weight = Enum.FontWeight.SemiBold, X = Metrics.Pad, RowH = 24 })
+	local function fit() head.Size = Offset(math.ceil(text.TextBounds.X) + Metrics.Pad * 2, 24) end
 	text:GetPropertyChangedSignal("TextBounds"):Connect(fit)
 	fit()
 	self.Hotkeys = holder
@@ -3619,6 +3765,8 @@ function Window:Destroy()
 	table.clear(Active)
 	table.clear(Tracks)
 	table.clear(self.Rainbows)
+	table.clear(self.TooltipOwners)
+	if self.GlassBlur then pcall(self.GlassBlur.Destroy, self.GlassBlur) end
 	table.clear(Bound)
 	table.clear(ByKey)
 	table.clear(Dynamic)
@@ -3651,6 +3799,7 @@ function Angel.new(options)
 		ResizeJobs = {}, ResizeHandles = {},
 		Title = options.Title or "Angel", Tabs = {}, Sections = {}, Columns = {}, Index = {}, Binds = {}, Colors = {}, Rainbows = {}, Flags = {},
 		HotkeyEntries = {}, HotkeyOrder = {}, NotifyStack = {}, Connections = {}, Jobs = {}, Moved = {}, FlagOwners = {}, CategoryLabels = {},
+		TooltipOwners = {}, Glass = false,
 		SidebarY = Metrics.FirstCategory, SidebarHasTabs = false, SidebarAfterCategory = false,
 		Visible = true, MenuKey = options.MenuKey or Enum.KeyCode.RightShift,
 		Locked = options.LockMenu ~= false,
@@ -3661,7 +3810,7 @@ function Angel.new(options)
 	ensureLoop()
 	LastWindow, Focus = win, win
 	if globalEnv then globalEnv.__angel_lua_window = win end
-	-- Registered before the settings build, so the reset always runs before autoload.
+	-- Registered before the settings build, so the startup reset runs before user callbacks.
 	task.defer(function()
 		if win.Screen.Parent ~= nil then win:DisableAll() end
 	end)
@@ -3765,29 +3914,37 @@ function Angel.new(options)
 	})
 	-- Nick and handle follow both stealth mode and the collapsed sidebar.
 	function win.ApplyProfileText()
-		setText(win.ProfileName, win.Anonymous and "angel666" or Players.LocalPlayer.DisplayName)
-		setText(win.ProfileHandle, "@" .. Players.LocalPlayer.Name)
+		if win.Anonymous then
+			setText(win.ProfileName, "angel666")
+			setText(win.ProfileHandle, "@angel666")
+		else
+			setText(win.ProfileName, Players.LocalPlayer.DisplayName)
+			setText(win.ProfileHandle, "@" .. Players.LocalPlayer.Name)
+		end
 		win.ProfileName.Visible = not win.SidebarCollapsed
-		win.ProfileHandle.Visible = not win.SidebarCollapsed and not win.Anonymous
+		win.ProfileHandle.Visible = not win.SidebarCollapsed
 	end
 
 	win.SidebarLine = new("Frame", { Bg = "Outline", Position = Offset(Metrics.SidebarW, 0), Size = Dim2(0, 1, 1, 0) }, root)
 	local content = new("Frame", { Bg = "Tab", Position = Offset(Metrics.ContentX, 0), Size = Dim2(1, -Metrics.ContentX, 1, 0), Radius = Metrics.WindowRadius }, root)
 	win.Content = content
 	new("Frame", { Name = "CornerPatch", Bg = "Tab", Size = Dim2(0, 12, 1, 0) }, content)
-	-- Active tab summary, left of the three corner buttons.
-	win.TabHeader = new("Frame", { Name = "TabHeader", Size = Dim2(1, 0, 0, Metrics.HeaderY), ZIndex = 2 }, content)
+	-- Active tab summary, left of the three corner buttons. A solid strip with a hairline
+	-- keeps it above the scrolling pages so content never bleeds into the header.
+	win.TabHeader = new("Frame", { Name = "TabHeader", Bg = "Tab", Size = Dim2(1, 0, 0, Metrics.HeaderY), ZIndex = 3 }, content)
 	win.TabHeaderTitle = label(win.TabHeader, { Text = "", TextSize = 14, Weight = Enum.FontWeight.SemiBold, X = Metrics.Pad + 28, Y = 8, RowH = 18, Right = 104, ZIndex = 2, Truncate = Enum.TextTruncate.AtEnd })
 	win.TabHeaderDesc = label(win.TabHeader, { Fg = "InactiveText", Text = "", TextSize = 11, X = Metrics.Pad + 28, Y = 24, RowH = 14, Right = 104, ZIndex = 2, Truncate = Enum.TextTruncate.AtEnd })
+	new("Frame", { Name = "HeaderLine", Bg = "Outline", Position = Dim2(0, 0, 1, -1), Size = Dim2(1, 0, 0, 1), ZIndex = 3 }, win.TabHeader)
 	-- The header strip keeps the corner icons clear of the page content; the footer carries the version.
 	win.Pages = new("Frame", {
 		Name = "Pages", Position = Offset(0, Metrics.HeaderY), Size = Dim2(1, 0, 1, -Metrics.HeaderY - Metrics.ContentFooterH), ClipsDescendants = true,
 	}, content)
 	win.Veil = new("Frame", { Bg = "Tab", BackgroundTransparency = 1, Size = Dim2(1, 0, 1, 0), ZIndex = 5 }, win.Pages)
-	win.ContentFooter = new("Frame", { Name = "Footer", Position = Dim2(0, 0, 1, -Metrics.ContentFooterH), Size = Dim2(1, 0, 0, Metrics.ContentFooterH), ZIndex = 2 }, content)
+	win.ContentFooter = new("Frame", { Name = "Footer", Bg = "Tab", Position = Dim2(0, 0, 1, -Metrics.ContentFooterH), Size = Dim2(1, 0, 0, Metrics.ContentFooterH), ZIndex = 3 }, content)
+	new("Frame", { Name = "FooterLine", Bg = "Outline", Size = Dim2(1, 0, 0, 1), ZIndex = 3 }, win.ContentFooter)
 	win.VersionLabel = label(win.ContentFooter, {
 		Text = options.Build or "release", TextSize = 10, Fg = "InactiveText", TextTransparency = 0.2,
-		X = Metrics.Pad + 4, RowH = Metrics.ContentFooterH, Right = 110, Truncate = Enum.TextTruncate.AtEnd,
+		X = Metrics.Pad + 4, RowH = Metrics.ContentFooterH, Right = 110, ZIndex = 2, Truncate = Enum.TextTruncate.AtEnd,
 	})
 
 	-- Corner controls: bare icons for search, settings and config save.
@@ -3830,6 +3987,7 @@ function Angel.new(options)
 	win:_buildHotkeys()
 	win:_buildKeybindMenu()
 	win:_buildPicker()
+	win:_buildTooltip()
 	win:_buildSearch()
 	win:_buildUnloadMenu()
 	win:BuildSettings()
@@ -3961,6 +4119,7 @@ function Angel.new(options)
 				end
 			end
 		end
+		win:_updateTooltip()
 		if win.Search.Dirty then
 			win.Search.Dirty = false
 			win.Search.Sync()
