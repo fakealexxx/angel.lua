@@ -13,7 +13,7 @@ local Metrics = {
 	Pad = 10, Gap = 6, SectionGap = 10,
 	Radius = 3, SmallRadius = 2, CardRadius = 4, PillRadius = 5, PopupRadius = 5, FloatRadius = 6, WindowRadius = 6,
 	WindowW = 660, WindowH = 520, MinWindowW = 580, MinWindowH = 430, SidebarW = 171, ContentX = 172, ColumnW = 229,
-	TabW = 150, TabH = 32, TabPitch = 36, CategoryToTab = 27, TabToCategory = 27, FirstCategory = 60,
+	TabW = 150, TabH = 32, TabPitch = 36, CategoryToTab = 27, TabToCategory = 27, FirstCategory = 58,
 	Row = 18, HeaderH = 26, HeaderDescH = 46, ProfileH = 52, HeaderY = 40,
 	DividerH = 9, SliderH = 38, DropdownH = 52, InputH = 30, ButtonH = 32, ListRowH = 26,
 	ToggleW = 32, ToggleH = 18, ToggleKnob = 12, Knob = 13, PickerKnob = 10, TrackH = 11, TrackY = 27, TrackInset = 6,
@@ -3051,7 +3051,11 @@ end
 
 function Window:BuildSettings(tab)
 	-- Settings build themselves when the window is created; repeat calls just return the tab.
-	if self.SettingsTab then return self.SettingsTab end
+	if self.SettingsTab then
+		-- A second call with its own tab folds that one away, so no stray button stays in the sidebar.
+		if tab and tab ~= self.SettingsTab then self:_hideTabButton(tab) end
+		return self.SettingsTab
+	end
 	-- Without a tab, settings live on a hidden page opened from the corner gear icon.
 	if not tab then
 		tab = self:Tab({ Name = "Settings", Icon = "settings", Hidden = true })
@@ -3421,7 +3425,6 @@ function Angel.new(options)
 	local content = new("Frame", { Bg = "Tab", Position = Offset(Metrics.ContentX, 0), Size = Dim2(1, -Metrics.ContentX, 1, 0), Radius = Metrics.WindowRadius }, root)
 	new("Frame", { Name = "CornerPatch", Bg = "Tab", Size = Dim2(0, 12, 1, 0) }, content)
 	-- The header strip keeps the corner icons clear of the page content.
-	new("Frame", { Bg = "Outline", Position = Offset(0, 34), Size = Dim2(1, 0, 0, 1) }, content)
 	win.Pages = new("Frame", {
 		Name = "Pages", Position = Offset(0, Metrics.HeaderY), Size = Dim2(1, 0, 1, -Metrics.HeaderY - Metrics.Pad), ClipsDescendants = true,
 	}, content)
@@ -3617,13 +3620,13 @@ function Angel.new(options)
 		local scale = new("UIScale", { Scale = 0.93 }, plate)
 		local title = new("TextLabel", {
 			Text = options.Script or "angel.lua", TextColor3 = RGB(255, 255, 255), TextTransparency = 1,
-			TextSize = 30, Weight = Enum.FontWeight.Bold, TextXAlignment = Enum.TextXAlignment.Center,
+			TextSize = 30, Weight = Enum.FontWeight.SemiBold, TextXAlignment = Enum.TextXAlignment.Center,
 			Position = Offset(0, 2), Size = Dim2(1, 0, 0, 36),
 		}, plate)
 		local line = new("Frame", { Bg = "Text", AnchorPoint = Vec2(0.5, 0), Position = Dim2(0.5, 0, 0, 44), Size = Offset(0, 1) }, plate)
 		local sub = new("TextLabel", {
 			Text = options.Build or "release", TextColor3 = RGB(180, 180, 180), TextTransparency = 1,
-			TextSize = 12, Weight = Enum.FontWeight.Medium, TextXAlignment = Enum.TextXAlignment.Center,
+			TextSize = 12, Weight = Enum.FontWeight.SemiBold, TextXAlignment = Enum.TextXAlignment.Center,
 			Position = Offset(0, 50), Size = Dim2(1, 0, 0, 14),
 		}, plate)
 
