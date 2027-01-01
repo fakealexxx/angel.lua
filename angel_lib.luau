@@ -15,6 +15,7 @@ local Metrics = {
 	WindowW = 780, WindowH = 560, MinWindowW = 560, MinWindowH = 470, SidebarW = 181, ContentX = 182, ColumnW = 284, CollapseWidth = 640, SidebarWMin = 47,
 	TabW = 157, TabH = 32, TabPitch = 36, CategoryToTab = 27, TabToCategory = 27, CategoryPitch = 22, FirstCategory = 58,
 	Row = 18, HeaderH = 26, HeaderDescH = 46, ProfileH = 54, HeaderY = 46, ContentFooterH = 28, SidebarHeaderH = 46,
+	SubBarH = 34,
 	DividerH = 9, SliderH = 38, DropdownH = 52, InputH = 30, ButtonH = 32, ListRowH = 26,
 	ToggleW = 32, ToggleH = 18, ToggleKnob = 12, Knob = 13, PickerKnob = 10, TrackH = 11, TrackY = 27, TrackInset = 6,
 	ChipH = 18, ValueChipH = 19, Swatch = 16, ChipGap = 2,
@@ -299,7 +300,7 @@ local function label(parent, o)
 	local x = o.X or 0
 	return new("TextLabel", {
 		Fg = o.Fg or "Text", Text = o.Text or "", TextSize = size, Weight = o.Weight, TextTruncate = o.Truncate,
-		TextTransparency = o.TextTransparency, ZIndex = o.ZIndex,
+		TextTransparency = o.TextTransparency, TextWrapped = o.TextWrapped, ZIndex = o.ZIndex,
 		Position = Offset(x, (o.Y or 0) + capOffset(rowH, size)),
 		Size = o.W and Offset(o.W, rowH) or Dim2(1, -x - (o.Right or 0), 0, rowH),
 	}, parent)
@@ -1306,7 +1307,7 @@ local Window, Tab, Section, Column = {}, {}, {}, {}
 Window.__index, Tab.__index, Section.__index, Column.__index = Window, Tab, Section, Column
 
 local LastWindow
-local TooltipWidth = 240
+local TooltipWidth = 260
 
 local function formatNumber(value, decimals)
 	if decimals and decimals > 0 then return string.format("%." .. decimals .. "f", value) end
@@ -1411,8 +1412,9 @@ end
 
 function Column:ClampScroll()
 	-- Uses the window's own height so it's right on the same frame as a resize.
-	-- The tab header strip and the content footer are the real viewport insets.
-	self.Target = math.clamp(self.Target, 0, math.max(0, self.ContentH - (self.Tab.Window.Height - Metrics.HeaderY - Metrics.ContentFooterH)))
+	-- The tab header strip, the content footer and any sub-tab strip are the real viewport insets.
+	local inset = Metrics.HeaderY + Metrics.ContentFooterH + (self.Tab.Host and Metrics.SubBarH or 0)
+	self.Target = math.clamp(self.Target, 0, math.max(0, self.ContentH - (self.Tab.Window.Height - inset)))
 end
 
 function Column:ScrollTo(y)
@@ -1573,11 +1575,19 @@ local function addTooltip(win, frame, text, free)
 	table.insert(win.TooltipOwners, { Frame = frame, Text = text, Free = free })
 end
 
+-- Liquid Glass surfaces: every registered frame fades to its glass transparency while the
+-- mode is on, and returns to `base` (normally 0) when it is switched off.
+local function glassable(win, inst, glassValue, base)
+	base = base or 0
+	table.insert(win.GlassTargets, { Inst = inst, Glass = glassValue, Base = base })
+	if win.Glass then inst.BackgroundTransparency = glassValue end
+end
+
 function Section:Toggle(options)
 	local win, name = self.Window, options.Name
 	local item = self:_item(Metrics.Row, "Toggle", name)
 	addTooltip(win, item.Frame, options.Description or options.Tooltip)
-	local toggle = { Value = options.Default == true, Item = item, Callback = options.Callback }
+	local toggle = { Value = options.Default == true, Item = item, Callback = options.Callback, NoPanic = options.NoPanic == true }
 	local hit = new("TextButton", { Position = Offset(0, -3), Size = Dim2(1, 0, 1, 6) }, item.Frame)
 	local hovering = false
 	local text = label(item.Frame, {
@@ -2078,11 +2088,59 @@ function Section:Textbox(options)
 	}, frame)
 	bind(box, "PlaceholderColor3", "InactiveText")
 	local object = { Item = item, Instance = box, Value = box.Text, Callback = options.Callback }
+
+	-- Optional inline action button that sits inside the right end of the field while text exists.
+	local actionButton, actionText, actionWidth = nil, nil, 0
+	local function updateAction()
+		if not actionButton then return end
+		local show = box.Text ~= ""
+		if actionButton.Visible ~= show then actionButton.Visible = show end
+		box.Size = Dim2(1, -14 - (show and actionWidth + 6 or 0), 0, 18)
+	end
+	local function fitAction()
+		if not actionButton then return end
+		-- A width-10 unwrapped label still reports the full text width, which sizes the pill.
+		local measured = math.max(math.ceil(actionText.TextBounds.X), 14)
+		actionWidth = math.max(44, measured + 16)
+		actionButton.Size = Offset(actionWidth, 20)
+		actionText.Size = Offset(measured + 1, 20)
+		actionText.Position = Offset(floor((actionWidth - measured) / 2), actionText.Position.Y.Offset)
+		updateAction()
+	end
+	if options.Action then
+		actionButton = new("TextButton", {
+			Bg = "Accent", AnchorPoint = Vec2(1, 0), Position = Dim2(1, -4, 0, floor((Metrics.InputH - 2 - 20) / 2)),
+			Size = Offset(60, 20), Radius = Metrics.Radius, Visible = false, ZIndex = 2,
+		}, frame)
+		actionText = label(actionButton, {
+			Text = options.Action.Text or "Create", TextSize = 11, RowH = 20, W = 10, Fg = function() return RGB(0, 0, 0) end,
+		})
+		actionText:GetPropertyChangedSignal("TextBounds"):Connect(fitAction)
+		fitAction()
+		addTooltip(self.Window, actionButton, options.Action.Description or options.Action.Tooltip)
+		hoverable(actionButton, function() animate(actionButton, "BackgroundTransparency", 0.12, "Fast") end, function() animate(actionButton, "BackgroundTransparency", 0, "Fast") end)
+		actionButton.MouseButton1Down:Connect(function() animate(actionButton, "BackgroundTransparency", 0.24, "Fast") end)
+		actionButton.MouseButton1Up:Connect(function() animate(actionButton, "BackgroundTransparency", 0.12, "Fast") end)
+		actionButton.MouseButton1Click:Connect(function()
+			if box.Text ~= "" then fire(options.Action.Callback, box.Text) end
+		end)
+		box:GetPropertyChangedSignal("Text"):Connect(updateAction)
+		updateAction()
+	end
+	if options.MaxLength then
+		local limit = options.MaxLength
+		box:GetPropertyChangedSignal("Text"):Connect(function()
+			if #box.Text > limit then box.Text = string.sub(box.Text, 1, limit) end
+		end)
+	end
+
 	function object:Set(text, silent)
 		text = tostring(text)
+		if options.MaxLength and #text > options.MaxLength then text = string.sub(text, 1, options.MaxLength) end
 		local changed = text ~= object.Value
 		box.Text = text
 		object.Value = text
+		updateAction()
 		if changed and not silent then fire(object.Callback, text) end
 	end
 	local stroke = frame:FindFirstChildOfClass("UIStroke")
@@ -2262,6 +2320,111 @@ end
 -- Tab
 -------------------------------------------------------------------------------
 
+-- Two scroll columns and their edge fades for one page (main tab or sub-tab).
+local function makeColumns(win, owner, page)
+	owner.Columns = {}
+	for index = 1, 2 do
+		local scroll = new("ScrollingFrame", {
+			Position = Offset(Metrics.Pad + (index - 1) * (win.ColumnW + Metrics.Pad), 0),
+			Size = Dim2(0, win.ColumnW, 1, 0), ScrollBarThickness = 0, CanvasSize = Offset(0, 0),
+			ScrollingEnabled = not UserInputService.MouseEnabled, ClipsDescendants = true,
+		}, page)
+		local column = setmetatable({ Scroll = scroll, Sections = {}, Target = 0, ContentH = 0, Tab = owner, Index = index, ShowTop = false, ShowBottom = false }, Column)
+		local function edge(position, rotation)
+			local frame = new("Frame", { Bg = "Tab", BackgroundTransparency = 1, Position = position, Size = Offset(win.ColumnW, 14), ZIndex = 4 }, page)
+			new("UIGradient", { Rotation = rotation, Transparency = NumberSequence.new(1, 0) }, frame)
+			return frame
+		end
+		local edgeX = Metrics.Pad + (index - 1) * (win.ColumnW + Metrics.Pad)
+		column.FadeTop, column.FadeBottom = edge(Offset(edgeX, 0), 270), edge(Dim2(0, edgeX, 1, -14), 90)
+		table.insert(win.Columns, column)
+		owner.Columns[index] = column
+	end
+end
+
+-- Sub-tabs live in a strip at the top of a tab page and each owns a full two-column page.
+function Tab:Subtab(options)
+	if self.Host then return self.Host:Subtab(options) end
+	local win = self.Window
+	if not self.SubBar then
+		local bar = new("Frame", { Name = "Subtabs", Size = Dim2(1, 0, 0, Metrics.SubBarH) }, self.Page)
+		new("Frame", { Bg = "Outline", Position = Dim2(0, 0, 1, -1), Size = Dim2(1, 0, 0, 1) }, bar)
+		self.SubBar, self.Subtabs = bar, {}
+		-- Plain tabs keep their columns directly on the page; once sub-tabs exist the pages take over.
+		for _, column in self.Columns do
+			column.Scroll.Visible = false
+			column.FadeTop.Visible = false
+			column.FadeBottom.Visible = false
+		end
+	end
+	local bar = self.SubBar
+	local subtab = setmetatable({
+		Window = win, Host = self, Name = self.Name .. "/" .. options.Name,
+		Label = options.Name, IconName = options.Icon or "cube", Description = options.Description or "",
+		Columns = {},
+	}, Tab)
+	subtab.Page = new("Frame", {
+		Name = options.Name, Position = Offset(0, Metrics.SubBarH), Size = Dim2(1, 0, 1, -Metrics.SubBarH), Visible = false,
+	}, self.Page)
+	makeColumns(win, subtab, subtab.Page)
+	table.insert(self.Subtabs, subtab)
+
+	local button = new("TextButton", {
+		Bg = "Inline", BackgroundTransparency = 1, Position = Offset(Metrics.Pad, floor((Metrics.SubBarH - 24) / 2)),
+		Size = Offset(60, 24), Radius = Metrics.PillRadius,
+	}, bar)
+	local stroke = new("UIStroke", { ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Thickness = 1, Transparency = 1 }, button)
+	bind(stroke, "Color", "Outline")
+	local color = function()
+		return (self.Active == subtab or subtab.Hovering) and Current.Text or Current.InactiveText
+	end
+	local icon = makeIcon(button, options.Icon or "cube", 14, color, "Inline", { Position = Offset(7, 5) })
+	local text = label(button, { Text = options.Name, TextSize = 12, X = 26, RowH = 24, Fg = color })
+	subtab.Button, subtab.Icon, subtab.Text, subtab.Stroke = button, icon, text, stroke
+	local function width()
+		return math.ceil(text.TextBounds.X) + 26 + 9
+	end
+	function subtab.Paint()
+		local active = self.Active == subtab
+		animate(button, "BackgroundTransparency", active and 0 or (subtab.Hovering and 0.55 or 1), "Fast")
+		animate(stroke, "Transparency", active and 0 or 1, "Fast")
+		icon.Update()
+		refresh(text)
+	end
+	hoverable(button, function() subtab.Hovering = true; subtab.Paint() end, function() subtab.Hovering = false; subtab.Paint() end)
+	button.MouseButton1Click:Connect(function() self:SelectSubtab(subtab) end)
+	addTooltip(win, button, options.Tooltip or options.Description)
+	local function layout()
+		local x = Metrics.Pad
+		for _, item in self.Subtabs do
+			item.Button.Position = Offset(x, floor((Metrics.SubBarH - 24) / 2))
+			item.Button.Size = Offset(item.Width, 24)
+			x += item.Width + Metrics.Gap
+		end
+	end
+	subtab.Width = width()
+	text:GetPropertyChangedSignal("TextBounds"):Connect(function()
+		subtab.Width = width()
+		layout()
+	end)
+	layout()
+	if not self.Active then self:SelectSubtab(subtab) end
+	return subtab
+end
+
+function Tab:SelectSubtab(subtab)
+	if self.Host then return self.Host:SelectSubtab(subtab) end
+	if self.Active == subtab then return end
+	local previous = self.Active
+	self.Active = subtab
+	if previous then
+		previous.Page.Visible = false
+		previous.Paint()
+	end
+	subtab.Page.Visible = true
+	subtab.Paint()
+end
+
 function Tab:Section(options)
 	local win = self.Window
 	local column = self.Columns[options.Side or 1]
@@ -2272,15 +2435,23 @@ function Tab:Section(options)
 	local titleColor = function() return hovering and Current.Text or Current.InactiveText end
 	local icon = makeIcon(header, options.Icon or "cube", 16, titleColor, "Tab")
 	local title = label(header, { Text = options.Name, X = 27, Fg = titleColor, Truncate = Enum.TextTruncate.AtEnd })
+	local desc
 	if options.Description then
-		label(header, { Fg = "InactiveText", Text = options.Description, TextSize = 11, RowH = 14, Y = 18, Truncate = Enum.TextTruncate.AtEnd })
+		-- The description wraps instead of ending in an ellipsis, and the header grows to fit it.
+		desc = label(header, {
+			Fg = "InactiveText", Text = options.Description, TextSize = 11, RowH = 14, Y = 18, Right = 2, TextWrapped = true,
+		})
+		desc.AutomaticSize = Enum.AutomaticSize.Y
+		headerH = 18 + math.max(14, math.ceil(desc.TextBounds.Y)) + 14
+		root.Size = Dim2(1, 0, 0, headerH)
+		header.Size = Dim2(1, 0, 0, headerH - 8)
 	end
 	local section
 	local card = new("Frame", {
 		Bg = "Inline", Active = true, Position = Offset(1, headerH + 1), Size = Dim2(1, -2, 0, 0),
 		Radius = Metrics.CardRadius,
 	}, root)
-	if win.Glass then card.BackgroundTransparency = 0.3 end
+	glassable(win, card, 0.28)
 	local stroke = new("UIStroke", { ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Thickness = 1 }, card)
 	bind(stroke, "Color", function() return section and section.Dragging and Current.Accent or Current.Outline end)
 	local body = new("Frame", { Position = Offset(Metrics.Pad - 1, -1), Size = Dim2(1, -(Metrics.Pad - 1) * 2, 1, 2) }, card)
@@ -2290,6 +2461,18 @@ function Tab:Section(options)
 	}, Section)
 	table.insert(column.Sections, section)
 	table.insert(win.Sections, section)
+	if desc then
+		-- Wrapped text can settle a frame later (or re-wrap on resize); keep the header in step.
+		desc:GetPropertyChangedSignal("TextBounds"):Connect(function()
+			local newH = 18 + math.max(14, math.ceil(desc.TextBounds.Y)) + 14
+			if newH == section.HeaderH then return end
+			section.HeaderH = newH
+			root.Size = Dim2(1, 0, 0, newH)
+			header.Size = Dim2(1, 0, 0, newH - 8)
+			card.Position = Offset(1, newH + 1)
+			section:Layout(false)
+		end)
+	end
 	addTooltip(win, header, options.Tooltip or options.Description)
 	hoverable(header, function() hovering = true; icon.Update(); refresh(title) end, function() hovering = false; icon.Update(); refresh(title) end)
 	header.MouseButton1Down:Connect(function() section:_beginDrag() end)
@@ -2314,19 +2497,18 @@ local function guiParent(screen)
 	end
 end
 
--- The strip above the pages mirrors the active tab: icon, name and description, right
--- up to the three corner buttons.
+-- The strip above the pages mirrors the active tab: icon and name, right up to the
+-- three corner buttons.
 function Window:_setTabHeader(tab)
 	local header = self.TabHeader
 	if not header then return end
 	if self.TabHeaderIcon then self.TabHeaderIcon.Root:Destroy() end
 	local iconName = tab and tab.IconName or "cube"
 	self.TabHeaderIcon = makeIcon(header, iconName, 16, "Accent", "Tab", { Position = Offset(Metrics.Pad + 4, 15), ZIndex = 2 })
-	local description = tab and tab.Description or ""
+	-- The header only carries the icon and name; descriptions are shown when hovering the
+	-- tab in the sidebar, so the title is always centred on the header's middle line.
 	setText(self.TabHeaderTitle, tab and tab.Name or "")
-	-- With no description the title alone is centred on the header's middle line.
-	self.TabHeaderTitle.Position = Offset(Metrics.Pad + 28, (description ~= "" and 8 or 14) + capOffset(18, 14))
-	setText(self.TabHeaderDesc, description)
+	self.TabHeaderTitle.Position = Offset(Metrics.Pad + 28, 14 + capOffset(18, 14))
 end
 
 function Window:Category(name)
@@ -2382,24 +2564,7 @@ function Window:Tab(options)
 	end
 
 	tab.Page = new("Frame", { Name = options.Name, Size = Dim2(1, 0, 1, 0), Visible = false }, self.Pages)
-	tab.Columns = {}
-	for index = 1, 2 do
-		local scroll = new("ScrollingFrame", {
-			Position = Offset(Metrics.Pad + (index - 1) * (self.ColumnW + Metrics.Pad), 0),
-			Size = Dim2(0, self.ColumnW, 1, 0), ScrollBarThickness = 0, CanvasSize = Offset(0, 0),
-			ScrollingEnabled = not UserInputService.MouseEnabled, ClipsDescendants = true,
-		}, tab.Page)
-		local column = setmetatable({ Scroll = scroll, Sections = {}, Target = 0, ContentH = 0, Tab = tab, ShowTop = false, ShowBottom = false }, Column)
-		local function edge(position, rotation)
-			local frame = new("Frame", { Bg = "Tab", BackgroundTransparency = 1, Position = position, Size = Offset(self.ColumnW, 14), ZIndex = 4 }, tab.Page)
-			new("UIGradient", { Rotation = rotation, Transparency = NumberSequence.new(1, 0) }, frame)
-			return frame
-		end
-		local edgeX = Metrics.Pad + (index - 1) * (self.ColumnW + Metrics.Pad)
-		column.FadeTop, column.FadeBottom = edge(Offset(edgeX, 0), 270), edge(Dim2(0, edgeX, 1, -14), 90)
-		table.insert(self.Columns, column)
-		tab.Columns[index] = column
-	end
+	makeColumns(self, tab, tab.Page)
 
 	local function paint()
 		-- Hidden tabs (settings behind the corner icon) have nothing to repaint.
@@ -2449,6 +2614,12 @@ function Window:SelectTab(tab, instant)
 		tab.Page.Position = Offset(0, 10)
 		animate(tab.Page, "Position", Offset(0, 0), "Soft")
 	end
+end
+
+-- Columns of the page currently shown for a tab: the active sub-tab's, or the tab's own.
+function Window:_tabColumns(tab)
+	if tab.Active and tab.Active.Columns then return tab.Active.Columns end
+	return tab.Columns
 end
 
 function Window:SetHotkeyActive(object, active)
@@ -2640,17 +2811,15 @@ function Window:_applySize(width, height, keepSidebar)
 	if not keepSidebar then self:SetSidebarCollapsed(width < Metrics.CollapseWidth, true) end
 	self.ColumnW = (width - self.ContentX - Metrics.Pad * 3) / 2
 	self.Holder.Size = Offset(width, height)
-	for _, tab in self.Tabs do
-		for index, column in tab.Columns do
-			local x = Metrics.Pad + (index - 1) * (self.ColumnW + Metrics.Pad)
-			column.Scroll.Position = Offset(x, 0)
-			column.Scroll.Size = Dim2(0, self.ColumnW, 1, 0)
-			column.FadeTop.Position, column.FadeTop.Size = Offset(x, 0), Offset(self.ColumnW, 14)
-			column.FadeBottom.Position, column.FadeBottom.Size = Dim2(0, x, 1, -14), Offset(self.ColumnW, 14)
-			column:ClampScroll()
-			if column.Scroll.CanvasPosition.Y > column.Target then
-				snap(column.Scroll, "CanvasPosition", Vec2(0, column.Target))
-			end
+	for _, column in self.Columns do
+		local x = Metrics.Pad + (column.Index - 1) * (self.ColumnW + Metrics.Pad)
+		column.Scroll.Position = Offset(x, 0)
+		column.Scroll.Size = Dim2(0, self.ColumnW, 1, 0)
+		column.FadeTop.Position, column.FadeTop.Size = Offset(x, 0), Offset(self.ColumnW, 14)
+		column.FadeBottom.Position, column.FadeBottom.Size = Dim2(0, x, 1, -14), Offset(self.ColumnW, 14)
+		column:ClampScroll()
+		if column.Scroll.CanvasPosition.Y > column.Target then
+			snap(column.Scroll, "CanvasPosition", Vec2(0, column.Target))
 		end
 	end
 	for _, job in self.ResizeJobs do job() end
@@ -2740,7 +2909,7 @@ function Window:_overControl(point)
 		if tab.Button and inside(tab.Button, point) then return true end
 	end
 	if self.CurrentTab then
-		for _, column in self.CurrentTab.Columns do
+		for _, column in self:_tabColumns(self.CurrentTab) do
 			if inside(column.Scroll, point) then
 				for _, section in column.Sections do
 					if inside(section.Root, point) then return true end
@@ -2755,6 +2924,7 @@ function Window:_popupFrame(width, height)
 	local wrapper = new("Frame", { Size = Offset(width, height), Visible = false, Active = true }, self.Popups)
 	-- A button, so nothing beneath the popup can take the click.
 	local body = new("TextButton", { Bg = "Background", Size = Dim2(1, 0, 1, 0), Radius = Metrics.PopupRadius, Border = "Outline" }, wrapper)
+	glassable(self, body, 0.22)
 	addShadow(body, "Large")
 	local controls = {}
 	self:_makeDraggable(body, wrapper, function(point)
@@ -3139,7 +3309,10 @@ function Window:_updateTooltip()
 		setText(self.TipLabel, hit.Text)
 		frame.Visible = true
 	end
-	local height = math.max(28, math.ceil(self.TipLabel.AbsoluteSize.Y) + Metrics.Pad * 2)
+	-- TextBounds carries the wrapped height; AbsoluteSize can trail a frame behind after setText.
+	local wrapped = self.TipLabel.TextBounds.Y
+	if wrapped <= 0 then wrapped = self.TipLabel.AbsoluteSize.Y end
+	local height = math.max(28, math.ceil(wrapped) + Metrics.Pad * 2)
 	frame.Size = Offset(TooltipWidth, height)
 	local viewport = self.Screen.AbsoluteSize
 	local pos = toLayer(point)
@@ -3180,7 +3353,10 @@ function Window:_buildSearch()
 	local function goTo(entry)
 		self:CloseSearch()
 		local section = entry.Section or entry
-		self:SelectTab(section.Tab)
+		local owner = section.Tab
+		local tab = owner.Host or owner
+		self:SelectTab(tab)
+		if owner.Host then tab:SelectSubtab(owner) end
 		section.Column:ScrollTo(section.Y + (entry.Section and section.HeaderH + entry.Y or 0) - 40)
 		if entry.Frame then
 			local flash = new("Frame", {
@@ -3224,11 +3400,16 @@ function Window:_buildSearch()
 					table.insert(order, { entry, name, sub })
 				end
 			end
+			local function pathOf(section)
+				local owner = section.Tab
+				if owner.Host then return owner.Host.Name .. " / " .. owner.Label end
+				return owner.Name
+			end
 			for _, section in self.Sections do
-				add(section, section.Name, section.Tab.Name .. " / " .. section.Name .. "  \u{00B7}  Section")
+				add(section, section.Name, pathOf(section) .. " / " .. section.Name .. "  \u{00B7}  Section")
 			end
 			for _, item in self.Index do
-				add(item, item.Name, item.Section.Tab.Name .. " / " .. item.Section.Name .. "  \u{00B7}  " .. item.Kind)
+				add(item, item.Name, pathOf(item.Section) .. " / " .. item.Section.Name .. "  \u{00B7}  " .. item.Kind)
 			end
 		end
 		for entry, row in search.Rows do
@@ -3299,32 +3480,18 @@ function Window:CloseSearch()
 	search.Fader:Hide()
 end
 
-function Window:_syncGlassBlur()
-	local active = self.Glass and self.Visible
-	if not active and not self.GlassBlur then return end
-	if self.GlassBlur == false then return end
-	if not self.GlassBlur then
-		local blur = Instance.new("BlurEffect")
-		blur.Name = "AngelGlassBlur"
-		blur.Size = 0
-		local parented = pcall(function() blur.Parent = game:GetService("Lighting") end)
-		if not parented then blur:Destroy(); self.GlassBlur = false; return end
-		self.GlassBlur = blur
-	end
-	place(self.GlassBlur, "Size", active and 16 or 0, active, "Soft")
-end
-
+-- Liquid Glass: every registered menu surface turns translucent. It never touches the game
+-- view; the separate Blur setting below owns the screen-wide BlurEffect.
 function Window:_applyGlass(animated)
-	local function surface(inst, glassValue, normal)
-		if not inst then return end
-		place(inst, "BackgroundTransparency", self.Glass and glassValue or normal, animated, "Soft")
+	local targets = self.GlassTargets
+	for index = #targets, 1, -1 do
+		local item = targets[index]
+		if item.Inst.Parent == nil then
+			table.remove(targets, index)
+		else
+			place(item.Inst, "BackgroundTransparency", self.Glass and item.Glass or item.Base, animated, "Soft")
+		end
 	end
-	surface(self.Root, 0.34, 0)
-	surface(self.Content, 0.24, 0)
-	surface(self.TabHeader, 0.14, 0)
-	surface(self.ContentFooter, 0.14, 0)
-	for _, section in self.Sections do surface(section.Card, 0.3, 0) end
-	self:_syncGlassBlur()
 end
 
 function Window:SetGlass(enabled)
@@ -3334,11 +3501,32 @@ function Window:SetGlass(enabled)
 	self:_applyGlass(true)
 end
 
+-- Screen blur is a standalone effect: it stays on even while the menu is hidden.
+function Window:_syncBlur()
+	if not self.BlurOn and not self.BlurEffect then return end
+	if self.BlurEffect == false then return end
+	if not self.BlurEffect then
+		local blur = Instance.new("BlurEffect")
+		blur.Name = "AngelBlur"
+		blur.Size = 0
+		local parented = pcall(function() blur.Parent = game:GetService("Lighting") end)
+		if not parented then blur:Destroy(); self.BlurEffect = false; return end
+		self.BlurEffect = blur
+	end
+	place(self.BlurEffect, "Size", self.BlurOn and 16 or 0, true, "Soft")
+end
+
+function Window:SetBlur(enabled)
+	enabled = enabled == true
+	if self.BlurOn == enabled then return end
+	self.BlurOn = enabled
+	self:_syncBlur()
+end
+
 function Window:SetVisible(visible)
 	if self.Visible == visible then return end
 	self.Visible = visible
 	self:CloseFloating()
-	self:_syncGlassBlur()
 	self.ModalButton.Visible = visible
 	if not self.Scale.Parent then
 		if not visible then self.Scale.Scale = 1 end
@@ -3364,13 +3552,16 @@ function Window:Toggle()
 end
 
 local ConfigMemory = {}
+local ConfigNameLimit = 24
 local function configPath(name) return "Angel/" .. name .. ".json" end
 
--- Keeps config names from escaping the Angel folder or resolving to another file.
-local function safeName(name)
+-- Keeps config names from escaping the Angel folder or resolving to another file; limit
+-- caps new names while existing files stay reachable by their full name.
+local function safeName(name, limit)
 	name = string.gsub(tostring(name or ""), "[^%w%s%-%._]", "")
 	name = string.gsub(name, "^%.+", "")
 	name = string.match(name, "^%s*(.-)%s*$")
+	if limit and #name > limit then name = string.match(name:sub(1, limit), "^%s*(.-)%s*$") end
 	if name == "" then return nil end
 	return name
 end
@@ -3435,6 +3626,7 @@ function Window:ListConfigs()
 end
 
 function Window:SaveConfig(name)
+	-- New names are capped where they are created; saving an older, longer config still hits its own file.
 	name = safeName(name)
 	if not name then return false end
 	local json = self:_serialize()
@@ -3473,7 +3665,8 @@ end
 function Window:DisableAll(silent)
 	if silent == nil then silent = true end
 	for _, object in self.Flags do
-		if object.Set and object.Value == true and not object.Swatch and not object.Chip then
+		-- NoPanic marks the appearance/safety toggles (glass, blur, nickname, lock) that survive panic.
+		if object.Set and object.Value == true and not object.Swatch and not object.Chip and not object.NoPanic then
 			object:Set(false, silent)
 		end
 	end
@@ -3540,6 +3733,39 @@ function Window:Unload()
 	self:Destroy()
 end
 
+-- One row of equally sized buttons sharing a single section item, reflowed on resize.
+local function makeButtonRow(section, defs)
+	local win = section.Window
+	local item = section:_item(Metrics.ButtonH, "ButtonRow")
+	local gap = Metrics.Gap
+	local buttons = {}
+	local function layout()
+		local total = trackWidth(win)
+		local width = floor((total - gap * (#defs - 1)) / #defs)
+		for index, entry in ipairs(buttons) do
+			entry.Button.Position = Offset(1 + (index - 1) * (width + gap), 1)
+			entry.Button.Size = Offset(width, Metrics.ButtonH - 2)
+			entry.SetWidth(width)
+		end
+	end
+	for index, def in ipairs(defs) do
+		local button = new("TextButton", {
+			Position = Offset(1 + (index - 1) * 60, 1), Size = Offset(60, Metrics.ButtonH - 2),
+			Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0,
+		}, item.Frame)
+		interactive(button, "Element", "HoveredElement", "Inline")
+		addGradient(button)
+		local _, setWidth = centeredLabel(button, 60, { Text = def.Name, TextSize = 13, RowH = Metrics.ButtonH - 2 })
+		addTooltip(win, button, def.Description or def.Tooltip)
+		local object = { Item = item, Instance = button, Callback = def.Callback }
+		button.MouseButton1Click:Connect(function() fire(object.Callback) end)
+		table.insert(buttons, { Button = button, SetWidth = setWidth })
+	end
+	layout()
+	table.insert(win.ResizeJobs, layout)
+	return item
+end
+
 function Window:BuildSettings(tab)
 	-- Settings build themselves when the window is created; repeat calls just return the tab.
 	if self.SettingsTab then
@@ -3562,10 +3788,6 @@ function Window:BuildSettings(tab)
 		Description = "Saved configurations available on this device.",
 		Callback = function(value) selected = value end,
 	})
-	local nameBox = profiles:Textbox({
-		Placeholder = "Config name", NoSave = true,
-		Description = "Name used when creating a new configuration.",
-	})
 	local function refreshList()
 		local names = self:ListConfigs()
 		-- Some executors cache listfiles, so a freshly saved config may lag behind.
@@ -3577,30 +3799,53 @@ function Window:BuildSettings(tab)
 		listbox:SetOptions(names)
 	end
 	self.ConfigsRefresh = refreshList
-	profiles:Button({ Name = "Create", Description = "Save the current settings as a new configuration.", Callback = function()
-		local name = safeName(nameBox.Instance.Text)
-		if not name then self:Notify({ Text = "Enter a valid config name first." }); return end
-		self:SaveConfig(name)
+	local function createConfig(text)
+		local name = safeName(text, ConfigNameLimit)
+		if not name then self:Notify({ Text = "Enter a valid config name first.", Icon = "x" }); return false end
+		if not self:SaveConfig(name) then self:Notify({ Text = "Could not save that configuration.", Icon = "x" }); return false end
+		selected = name
+		listbox:Set(name, true)
 		refreshList()
-		self:Notify(('Created "%s".'):format(name))
-	end })
-	profiles:Button({ Name = "Load", Description = "Apply the selected configuration to the menu.", Callback = function()
-		if selected and self:LoadConfig(selected) then self:Notify(('Loaded "%s".'):format(selected)) end
-	end })
-	profiles:Button({ Name = "Delete", Description = "Remove the selected configuration from disk.", Callback = function()
-		if selected then
-			self:DeleteConfig(selected)
-			self:Notify(('Deleted "%s".'):format(selected))
+		self:Notify(('Created "%s".'):format(name), "check")
+		return true
+	end
+	local nameBox
+	nameBox = profiles:Textbox({
+		Placeholder = "Config name", NoSave = true, MaxLength = ConfigNameLimit,
+		Description = "Name for a new configuration (up to " .. ConfigNameLimit .. " characters).",
+		Action = {
+			Text = "Create",
+			Description = "Save the current settings as a new configuration and clear the name field.",
+			Callback = function(text)
+				if createConfig(text) then nameBox:Set("") end
+			end,
+		},
+	})
+	makeButtonRow(profiles, {
+		{ Name = "Load", Description = "Apply the selected configuration to the menu.", Callback = function()
+			if not selected then self:Notify({ Text = "Select a configuration first.", Icon = "x" }); return end
+			if self:LoadConfig(selected) then
+				refreshList()
+				self:Notify(('Loaded "%s".'):format(selected), "check")
+			end
+		end },
+		{ Name = "Save", Description = "Save the current settings into the selected configuration.", Callback = function()
+			if not selected then self:Notify({ Text = "Select a configuration first.", Icon = "x" }); return end
+			if self:SaveConfig(selected) then
+				refreshList()
+				self:Notify(('Saved "%s".'):format(selected), "check")
+			end
+		end },
+		{ Name = "Delete", Description = "Remove the selected configuration from disk.", Callback = function()
+			if not selected then self:Notify({ Text = "Select a configuration first.", Icon = "x" }); return end
+			local name = selected
+			self:DeleteConfig(name)
 			selected = nil
+			listbox:Set(nil, true)
 			refreshList()
-		end
-	end })
-	profiles:Button({ Name = "Overwrite", Description = "Replace the selected configuration with the current settings.", Callback = function()
-		if selected then
-			self:SaveConfig(selected)
-			self:Notify(('Overwrote "%s".'):format(selected))
-		end
-	end })
+			self:Notify(('Deleted "%s".'):format(name), "check")
+		end },
+	})
 
 	local menu = tab:Section({ Name = "Menu", Icon = "cube", Side = 2, Description = "Keybinds, appearance and safety controls." })
 	local menuBind = menu:Keybind({ Name = "Menu Key", Default = self.MenuKey, NoSave = true, Description = "Key that opens and closes the menu." })
@@ -3611,21 +3856,26 @@ function Window:BuildSettings(tab)
 		Callback = function() self:Panic() end,
 	})
 	menu:Toggle({
-		Name = "Liquid Glass", Default = self.Glass, NoSave = true,
-		Description = "Translucent menu with a soft blur behind it.",
+		Name = "Liquid Glass", Default = self.Glass, NoSave = true, NoPanic = true,
+		Description = "Applies translucent glass styling to the whole menu.",
 		Callback = function(value) self:SetGlass(value) end,
+	})
+	menu:Toggle({
+		Name = "Blur", Default = self.BlurOn, NoSave = true, NoPanic = true,
+		Description = "Blurs the game view behind the menu.",
+		Callback = function(value) self:SetBlur(value) end,
 	})
 	menu:Toggle({ Name = "Hotkey List", Default = false, NoSave = true, Description = "Show active keybinds on the left side of the screen.", Callback = function(value)
 		self.HotkeysOn = value
 		self.Hotkeys.Visible = value
 	end })
-	menu:Toggle({ Name = "Hide Nickname", Default = false, NoSave = true, Description = "Replaces your Roblox name with angel666 (@angel666).", Callback = function(value)
+	menu:Toggle({ Name = "Hide Nickname", Default = false, NoSave = true, NoPanic = true, Description = "Replaces your Roblox name with angel666 (@angel666).", Callback = function(value)
 		self.Anonymous = value
 		if self.ApplyProfileText then self:ApplyProfileText() end
-		if self.ApplyProfile then self.ApplyProfile() end
+		if self.ApplyProfile then self:ApplyProfile() end
 		if self.WatermarkRebuild then self.WatermarkRebuild() end
 	end })
-	menu:Toggle({ Name = "Lock Menu", Default = self.Locked, NoSave = true, Description = "Prevents dragging sections and resizing the window.", Callback = function(value)
+	menu:Toggle({ Name = "Lock Menu", Default = self.Locked, NoSave = true, NoPanic = true, Description = "Prevents dragging sections and resizing the window.", Callback = function(value)
 		self.Locked = value
 		if self.ResizeGrip then self.ResizeGrip.Root.Visible = not value end
 		for _, handle in self.ResizeHandles do handle.Visible = not value end
@@ -3637,27 +3887,12 @@ function Window:BuildSettings(tab)
 		self:_openPopup(self.UnloadMenu, inst, Vec2(p.X, p.Y + s.Y + Metrics.Gap))
 	end })
 
-	-- Watermark parts: the script name always stays, everything else is picked from a list.
+	-- Watermark: only the visibility switch lives here; its elements are in the right-click menu.
 	local watermark = tab:Section({ Name = "Watermark", Icon = "cube", Side = 2, Description = "Small info bar shown at the bottom of the screen." })
-	watermark:Toggle({ Name = "Show", Default = false, NoSave = true, Description = "Display the watermark on screen.", Callback = function(value)
+	watermark:Toggle({ Name = "Show", Default = false, NoSave = true, Description = "Display the watermark on screen. Right-click the watermark itself to choose its elements.", Callback = function(value)
 		self.WatermarkOn = value
 		self.Watermark.Visible = value
 	end })
-	local parts = { "Version", "FPS", "Ping", "Nick" }
-	local enabled = {}
-	for _, part in parts do
-		if self.WatermarkShow[part] == true then table.insert(enabled, part) end
-	end
-	watermark:Dropdown({
-		Name = "Elements", Multi = true, Options = parts, Default = enabled, NoSave = true,
-		Description = "Information shown in the watermark.",
-		Callback = function(value)
-			for _, part in parts do
-				self.WatermarkShow[part] = value[part] == true
-			end
-			self.WatermarkRebuild()
-		end,
-	})
 	return tab
 end
 
@@ -3732,6 +3967,59 @@ function Window:_buildWatermark(options)
 	self.WatermarkRebuild = rebuild
 	rebuild()
 	self:_makeDraggable(frame, frame, function() return self.Visible end)
+	-- Right-click opens the element picker right where the watermark is.
+	frame.InputBegan:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton2 then return end
+		local menu = self.WatermarkMenu
+		if not menu then return end
+		if self.ActivePopup == menu then
+			self:ClosePopup()
+			return
+		end
+		local point = mousePos()
+		self:_openPopup(menu, frame, Vec2(point.X, point.Y))
+	end)
+end
+
+function Window:_buildWatermarkMenu()
+	local pad, rowH, gap = Metrics.Pad, Metrics.ListRowH, Metrics.Gap
+	local width = 200
+	local parts = { "Version", "FPS", "Ping", "Nick" }
+	local top = pad + 18 + gap
+	local height = top + #parts * rowH + pad
+	local frame, body, controls = self:_popupFrame(width, height)
+	local menu = { Frame = frame, Fader = newFader(frame), Rows = {} }
+	label(body, { Text = "Watermark", TextSize = 13, Weight = Enum.FontWeight.SemiBold, X = pad, Y = pad - 2, RowH = 16 })
+	for index, part in parts do
+		local y = top + (index - 1) * rowH
+		local row = new("TextButton", {
+			Bg = "HoveredElement", BackgroundTransparency = 1, Position = Offset(pad - 4, y),
+			Size = Offset(width - pad * 2 + 8, rowH), Radius = Metrics.SmallRadius,
+		}, body)
+		NoFade[row] = true
+		table.insert(controls, row)
+		local box = new("Frame", {
+			Bg = function() return self.WatermarkShow[part] == true and Current.Accent or Current.Element end,
+			BackgroundTransparency = 0, Position = Offset(4, floor((rowH - 14) / 2)), Size = Offset(14, 14),
+			Radius = Metrics.SmallRadius, Border = "Outline",
+		}, row)
+		local check = makeIcon(box, "check", 10, function() return RGB(0, 0, 0) end, "Element", { Position = Offset(2, 2) })
+		local text = label(row, { Text = part, X = 26, TextSize = 13, RowH = rowH })
+		hoverable(row, function() animate(row, "BackgroundTransparency", 0, "Fast") end, function() animate(row, "BackgroundTransparency", 1, "Fast") end)
+		local function paint()
+			local on = self.WatermarkShow[part] == true
+			check.Root.Visible = on
+			refresh(box)
+		end
+		row.MouseButton1Click:Connect(function()
+			self.WatermarkShow[part] = not (self.WatermarkShow[part] == true)
+			paint()
+			if self.WatermarkRebuild then self.WatermarkRebuild() end
+		end)
+		paint()
+		menu.Rows[index] = { Part = part, Paint = paint }
+	end
+	self.WatermarkMenu = menu
 end
 
 function Window:_buildHotkeys()
@@ -3766,7 +4054,8 @@ function Window:Destroy()
 	table.clear(Tracks)
 	table.clear(self.Rainbows)
 	table.clear(self.TooltipOwners)
-	if self.GlassBlur then pcall(self.GlassBlur.Destroy, self.GlassBlur) end
+	if self.BlurEffect then pcall(self.BlurEffect.Destroy, self.BlurEffect) end
+	table.clear(self.GlassTargets)
 	table.clear(Bound)
 	table.clear(ByKey)
 	table.clear(Dynamic)
@@ -3799,7 +4088,7 @@ function Angel.new(options)
 		ResizeJobs = {}, ResizeHandles = {},
 		Title = options.Title or "Angel", Tabs = {}, Sections = {}, Columns = {}, Index = {}, Binds = {}, Colors = {}, Rainbows = {}, Flags = {},
 		HotkeyEntries = {}, HotkeyOrder = {}, NotifyStack = {}, Connections = {}, Jobs = {}, Moved = {}, FlagOwners = {}, CategoryLabels = {},
-		TooltipOwners = {}, Glass = false,
+		TooltipOwners = {}, Glass = false, BlurOn = false, GlassTargets = {},
 		SidebarY = Metrics.FirstCategory, SidebarHasTabs = false, SidebarAfterCategory = false,
 		Visible = true, MenuKey = options.MenuKey or Enum.KeyCode.RightShift,
 		Locked = options.LockMenu ~= false,
@@ -3826,6 +4115,7 @@ function Angel.new(options)
 	win.Holder = holder
 	win.Scale = new("UIScale", { Scale = 0.97 })
 	local root = new("Frame", { Bg = "Background", Active = true, Size = Dim2(1, 0, 1, 0), Radius = Metrics.WindowRadius, Border = "Outline" }, holder)
+	glassable(win, root, 0.36)
 	addShadow(root, "Large")
 	win.Root = root
 	win.Fader = newFader(holder)
@@ -3928,12 +4218,14 @@ function Angel.new(options)
 	win.SidebarLine = new("Frame", { Bg = "Outline", Position = Offset(Metrics.SidebarW, 0), Size = Dim2(0, 1, 1, 0) }, root)
 	local content = new("Frame", { Bg = "Tab", Position = Offset(Metrics.ContentX, 0), Size = Dim2(1, -Metrics.ContentX, 1, 0), Radius = Metrics.WindowRadius }, root)
 	win.Content = content
-	new("Frame", { Name = "CornerPatch", Bg = "Tab", Size = Dim2(0, 12, 1, 0) }, content)
+	glassable(win, content, 0.3)
+	local cornerPatch = new("Frame", { Name = "CornerPatch", Bg = "Tab", Size = Dim2(0, 12, 1, 0) }, content)
+	glassable(win, cornerPatch, 0.22)
 	-- Active tab summary, left of the three corner buttons. A solid strip with a hairline
 	-- keeps it above the scrolling pages so content never bleeds into the header.
 	win.TabHeader = new("Frame", { Name = "TabHeader", Bg = "Tab", Size = Dim2(1, 0, 0, Metrics.HeaderY), ZIndex = 3 }, content)
+	glassable(win, win.TabHeader, 0.22)
 	win.TabHeaderTitle = label(win.TabHeader, { Text = "", TextSize = 14, Weight = Enum.FontWeight.SemiBold, X = Metrics.Pad + 28, Y = 8, RowH = 18, Right = 104, ZIndex = 2, Truncate = Enum.TextTruncate.AtEnd })
-	win.TabHeaderDesc = label(win.TabHeader, { Fg = "InactiveText", Text = "", TextSize = 11, X = Metrics.Pad + 28, Y = 24, RowH = 14, Right = 104, ZIndex = 2, Truncate = Enum.TextTruncate.AtEnd })
 	new("Frame", { Name = "HeaderLine", Bg = "Outline", Position = Dim2(0, 0, 1, -1), Size = Dim2(1, 0, 0, 1), ZIndex = 3 }, win.TabHeader)
 	-- The header strip keeps the corner icons clear of the page content; the footer carries the version.
 	win.Pages = new("Frame", {
@@ -3941,6 +4233,7 @@ function Angel.new(options)
 	}, content)
 	win.Veil = new("Frame", { Bg = "Tab", BackgroundTransparency = 1, Size = Dim2(1, 0, 1, 0), ZIndex = 5 }, win.Pages)
 	win.ContentFooter = new("Frame", { Name = "Footer", Bg = "Tab", Position = Dim2(0, 0, 1, -Metrics.ContentFooterH), Size = Dim2(1, 0, 0, Metrics.ContentFooterH), ZIndex = 3 }, content)
+	glassable(win, win.ContentFooter, 0.22)
 	new("Frame", { Name = "FooterLine", Bg = "Outline", Size = Dim2(1, 0, 0, 1), ZIndex = 3 }, win.ContentFooter)
 	win.VersionLabel = label(win.ContentFooter, {
 		Text = options.Build or "release", TextSize = 10, Fg = "InactiveText", TextTransparency = 0.2,
@@ -3954,6 +4247,7 @@ function Angel.new(options)
 			Size = Offset(24, 24), Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0, Bg = "Background", ZIndex = 6,
 		}, root)
 		interactive(button, "Background", "HoveredElement")
+		glassable(win, button, 0.24)
 		makeIcon(button, iconName, 16, "InactiveText", "Background", { Position = Offset(4, 4) })
 		button.MouseButton1Click:Connect(function() onClick(button) end)
 		return button
@@ -3984,6 +4278,7 @@ function Angel.new(options)
 	win.Notifications = new("Frame", { Name = "Notifications", Position = Offset(16, 16), Size = Offset(400, 600), ZIndex = 50 }, screen)
 
 	win:_buildWatermark(options)
+	win:_buildWatermarkMenu()
 	win:_buildHotkeys()
 	win:_buildKeybindMenu()
 	win:_buildPicker()
@@ -4070,7 +4365,7 @@ function Angel.new(options)
 			if inside(dropdown.Panel, point) then return end
 			dropdown:Toggle(false)
 		end
-		for _, column in win.CurrentTab.Columns do
+		for _, column in win:_tabColumns(win.CurrentTab) do
 			if inside(column.Scroll, point) then
 				column:ScrollTo(column.Target - input.Position.Z * 60)
 			end
@@ -4106,7 +4401,7 @@ function Angel.new(options)
 			end
 		end
 		if win.CurrentTab then
-			for _, column in win.CurrentTab.Columns do
+			for _, column in win:_tabColumns(win.CurrentTab) do
 				local y = column.Scroll.CanvasPosition.Y
 				local showTop, showBottom = y > 1, y < column.ContentH - column.Scroll.AbsoluteSize.Y - 1
 				if showTop ~= column.ShowTop then
