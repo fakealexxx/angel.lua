@@ -12,9 +12,9 @@ local FULL = 99
 local Metrics = {
 	Pad = 10, Gap = 6, SectionGap = 10,
 	Radius = 3, SmallRadius = 2, CardRadius = 4, PillRadius = 5, PopupRadius = 5, FloatRadius = 6, WindowRadius = 6,
-	WindowW = 660, WindowH = 520, MinWindowW = 580, MinWindowH = 430, SidebarW = 171, ContentX = 172, ColumnW = 229,
+	WindowW = 660, WindowH = 520, MinWindowW = 470, MinWindowH = 430, SidebarW = 171, ContentX = 172, ColumnW = 229, CollapseWidth = 520, SidebarWMin = 47,
 	TabW = 150, TabH = 32, TabPitch = 36, CategoryToTab = 27, TabToCategory = 27, FirstCategory = 52,
-	Row = 18, HeaderH = 26, HeaderDescH = 46, ProfileH = 52, HeaderY = 40,
+	Row = 18, HeaderH = 26, HeaderDescH = 46, ProfileH = 74, HeaderY = 40,
 	DividerH = 9, SliderH = 38, DropdownH = 52, InputH = 30, ButtonH = 32, ListRowH = 26,
 	ToggleW = 32, ToggleH = 18, ToggleKnob = 12, Knob = 13, PickerKnob = 10, TrackH = 11, TrackY = 27, TrackInset = 6,
 	ChipH = 18, ValueChipH = 19, Swatch = 16, ChipGap = 2,
@@ -1213,6 +1213,8 @@ end
 
 local Window, Tab, Section, Column = {}, {}, {}, {}
 Window.__index, Tab.__index, Section.__index, Column.__index = Window, Tab, Section, Column
+
+local LastWindow
 
 local function formatNumber(value, decimals)
 	if decimals and decimals > 0 then return string.format("%." .. decimals .. "f", value) end
@@ -2436,9 +2438,36 @@ function Window:_minHeight()
 	return evenClamp(math.max(self.MinSize.Y, needed + needed % 2), 0, math.huge)
 end
 
+-- Narrow windows fold the sidebar down to the logo and bare icons.
+function Window:SetSidebarCollapsed(collapsed)
+	if self.SidebarCollapsed == collapsed then return end
+	self.SidebarCollapsed = collapsed
+	self.ContentX = collapsed and Metrics.SidebarWMin + 1 or Metrics.ContentX
+	local full, small = Metrics.SidebarW, Metrics.SidebarWMin
+	animate(self.Sidebar, "Size", Dim2(0, collapsed and small or full, 1, 0), "Smooth")
+	animate(self.SidebarLine, "Position", Offset(collapsed and small or full, 0), "Smooth")
+	self.Content.Position = Offset(self.ContentX, 0)
+	self.Content.Size = Dim2(1, -self.ContentX, 1, 0)
+	if self.Footer then animate(self.Footer, "Size", Offset((collapsed and small or full) - Metrics.Pad * 2, Metrics.ProfileH), "Smooth") end
+	self.TitleLabel.Visible = not collapsed
+	if self.VersionLabel then self.VersionLabel.Visible = not collapsed end
+	if self.FooterLine2 then self.FooterLine2.Visible = not collapsed end
+	if self.ApplyProfileText then self:ApplyProfileText() end
+	local w = collapsed and small - Metrics.Pad - 2 or Metrics.TabW
+	for _, tab in self.Tabs do
+		if tab.Button then
+			animate(tab.Button, "Size", Offset(w, Metrics.TabH), "Smooth")
+			tab.Label.Visible = not collapsed
+		end
+	end
+	animate(self.Indicator, "Size", Offset(w - 2, Metrics.TabH - 2), "Smooth")
+	self:_applySize(self.Width, self.Height)
+end
+
 function Window:_applySize(width, height)
 	self.Width, self.Height = width, height
-	self.ColumnW = (width - Metrics.ContentX - Metrics.Pad * 3) / 2
+	self:SetSidebarCollapsed(width < Metrics.CollapseWidth)
+	self.ColumnW = (width - self.ContentX - Metrics.Pad * 3) / 2
 	self.Holder.Size = Offset(width, height)
 	for _, tab in self.Tabs do
 		for index, column in tab.Columns do
@@ -3056,6 +3085,40 @@ function Window:QuickSave()
 	end
 end
 
+-- Unload confirmation, opened from the settings button.
+function Window:_buildUnloadMenu()
+	local pad, gap, rowH = Metrics.Pad, Metrics.Gap, Metrics.InputH
+	local width = 220
+	local inner = width - pad * 2
+	local half = (inner - gap) / 2
+	local height = pad + 16 + gap + 16 + gap + rowH + pad
+	local frame, body, controls = self:_popupFrame(width, height)
+	label(body, { Text = "Unload", TextSize = 13, Weight = Enum.FontWeight.SemiBold, X = pad, Y = pad - 2, RowH = 16 })
+	label(body, { Fg = "InactiveText", Text = "Unload the script?", TextSize = 12, X = pad, Y = pad + 14, RowH = 16 })
+	local yes = new("TextButton", { Position = Offset(pad + 1, height - pad - rowH + 1), Size = Offset(half - 1, rowH - 2), Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0 }, body)
+	interactive(yes, "Element")
+	addGradient(yes)
+	centeredLabel(yes, half, { Text = "Yes", TextSize = 13, RowH = rowH - 2 })
+	local no = new("TextButton", { Position = Offset(pad + half + gap + 1, height - pad - rowH + 1), Size = Offset(half - 1, rowH - 2), Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0 }, body)
+	interactive(no, "Element")
+	addGradient(no)
+	centeredLabel(no, half, { Text = "No", TextSize = 13, RowH = rowH - 2 })
+	table.insert(controls, yes)
+	table.insert(controls, no)
+	local menu = { Frame = frame, Fader = newFader(frame) }
+	yes.MouseButton1Click:Connect(function()
+		self:ClosePopup()
+		self:Unload()
+	end)
+	no.MouseButton1Click:Connect(function() self:ClosePopup() end)
+	self.UnloadMenu = menu
+end
+
+-- Fully frees the menu and its global handles.
+function Window:Unload()
+	self:Destroy()
+end
+
 function Window:BuildSettings(tab)
 	-- Settings build themselves when the window is created; repeat calls just return the tab.
 	if self.SettingsTab then
@@ -3135,7 +3198,7 @@ function Window:BuildSettings(tab)
 	end })
 	menu:Toggle({ Name = "Hide Nickname", Default = false, NoSave = true, Callback = function(value)
 		self.Anonymous = value
-		setText(self.ProfileName, value and "angel666" or Players.LocalPlayer.DisplayName)
+		if self.ApplyProfileText then self:ApplyProfileText() end
 		if self.ApplyProfile then self.ApplyProfile() end
 		if self.WatermarkRebuild then self.WatermarkRebuild() end
 	end })
@@ -3143,6 +3206,12 @@ function Window:BuildSettings(tab)
 		self.Locked = value
 		if self.ResizeGrip then self.ResizeGrip.Root.Visible = not value end
 		for _, handle in self.ResizeHandles do handle.Visible = not value end
+	end })
+	local unloadButton
+	unloadButton = menu:Button({ Name = "Unload", Callback = function()
+		local inst = unloadButton.Instance
+		local p, s = inst.AbsolutePosition, inst.AbsoluteSize
+		self:_openPopup(self.UnloadMenu, inst, Vec2(p.X, p.Y + s.Y + Metrics.Gap))
 	end })
 
 	-- Watermark parts: the script name always stays, everything else is picked from a list.
@@ -3286,12 +3355,12 @@ function Window:Destroy()
 	end
 	if Focus == self then Focus = nil end
 	if ScreenRef == self.Screen then ScreenRef = nil end
+	if LastWindow == self then LastWindow = nil end
+	if self.GlobalEnv then pcall(function() self.GlobalEnv.__angel_lua_window = nil end) end
 	self.Screen:Destroy()
 end
 
 local Angel = { Themes = Themes, Metrics = Metrics }
-
-local LastWindow
 
 function Angel.new(options)
 	options = options or {}
@@ -3312,6 +3381,7 @@ function Angel.new(options)
 		Locked = options.LockMenu ~= false,
 		LastPopupTime = 0, DropdownClosedAt = 0, IntroPlaying = false, StatFPS = 0, StatPing = 0,
 		WatermarkOn = false, HotkeysOn = false, Anonymous = false,
+		ContentX = Metrics.ContentX, SidebarCollapsed = false, GlobalEnv = globalEnv,
 	}, Window)
 	ensureLoop()
 	LastWindow, Focus = win, win
@@ -3340,34 +3410,24 @@ function Angel.new(options)
 
 	local sidebar = new("Frame", { Size = Dim2(0, Metrics.SidebarW, 1, 0) }, root)
 	win.Sidebar = sidebar
-	local title = label(sidebar, { Text = win.Title, TextSize = 16, Weight = Enum.FontWeight.SemiBold, X = Metrics.Pad + 2, Y = 11, RowH = 28, W = Metrics.SidebarW - Metrics.Pad * 2 - 4 })
-	-- The build version trails the title in quiet grey, on the same line.
-	local buildLabel = label(sidebar, {
-		Text = options.Build or "release", TextSize = 11, Fg = "InactiveText", TextTransparency = 0.25,
-		Y = 11, RowH = 28, Truncate = Enum.TextTruncate.AtEnd,
-	})
-	local function placeBuild()
-		local x = Metrics.Pad + 2 + math.ceil(title.TextBounds.X) + 6
-		local maxWidth = Metrics.SidebarW - Metrics.Pad - x
-		buildLabel.Visible = maxWidth >= 24
-		buildLabel.Position = Offset(x, buildLabel.Position.Y.Offset)
-		buildLabel.Size = Offset(math.max(maxWidth, 0), 28)
-	end
-	title:GetPropertyChangedSignal("TextBounds"):Connect(placeBuild)
-	placeBuild()
+	-- Logo marks the corner; the title folds away when the sidebar collapses.
+	makeIcon(sidebar, "drafting-compass", 20, "Accent", "Background", { Position = Offset(Metrics.Pad + 2, 15) })
+	win.TitleLabel = label(sidebar, { Text = win.Title, TextSize = 16, Weight = Enum.FontWeight.SemiBold, X = Metrics.Pad + 30, Y = 11, RowH = 28, W = Metrics.SidebarW - Metrics.Pad - 34, Truncate = Enum.TextTruncate.AtEnd })
 	win.Indicator = new("Frame", { Bg = "Inline", Size = Offset(Metrics.TabW - 2, Metrics.TabH - 2), Radius = Metrics.PillRadius, Border = "Outline", Visible = false }, sidebar)
 
-	-- Profile block pinned to the sidebar's bottom edge: avatar, display name and a Lifetime badge.
+	-- Footer pinned to the sidebar's bottom edge: separator, profile, separator, script version.
 	local profile = new("Frame", {
 		Position = Dim2(0, Metrics.Pad, 1, -(Metrics.Pad + Metrics.ProfileH)),
 		Size = Offset(Metrics.SidebarW - Metrics.Pad * 2, Metrics.ProfileH),
 	}, sidebar)
+	win.Footer = profile
+	new("Frame", { Bg = "Outline", Size = Dim2(1, 0, 0, 1) }, profile)
 	-- Avatar: sources are tried in order until one actually loads; a procedural glyph is the last resort.
 	local player = Players.LocalPlayer
-	local avatar = new("ImageLabel", { Position = Offset(0, 9), Size = Offset(34, 34), Radius = FULL, Border = "Outline", BackgroundTransparency = 0 }, profile)
+	local avatar = new("ImageLabel", { Position = Offset(0, 8), Size = Offset(34, 34), Radius = FULL, Border = "Outline", BackgroundTransparency = 0 }, profile)
 	-- Pure black in stealth mode, neutral otherwise.
 	bind(avatar, "BackgroundColor3", function() return win.Anonymous and RGB(0, 0, 0) or Current.Inline end)
-	local avatarFallback = makeIcon(profile, "user", 18, "Text", "Inline", { Position = Offset(8, 17) })
+	local avatarFallback = makeIcon(profile, "user", 18, "Text", "Inline", { Position = Offset(8, 16) })
 	win.ProfileAvatar, win.AvatarFallback = avatar, avatarFallback
 	-- One place decides what the circle shows: real image, user glyph, or solid black in stealth mode.
 	function win.ApplyProfile()
@@ -3420,16 +3480,28 @@ function Angel.new(options)
 	end)
 	win.ProfileName = label(profile, {
 		Text = Players.LocalPlayer.DisplayName, TextSize = 12, Weight = Enum.FontWeight.SemiBold,
-		X = 44, Y = 6, RowH = 14, W = Metrics.SidebarW - Metrics.Pad * 2 - 46, Truncate = Enum.TextTruncate.AtEnd,
+		X = 44, Y = 8, RowH = 14, W = Metrics.SidebarW - Metrics.Pad * 2 - 46, Truncate = Enum.TextTruncate.AtEnd,
 	})
-	local badge = new("Frame", { Bg = "Inline", Position = Offset(44, 26), Size = Offset(54, 14), Radius = Metrics.PillRadius, Border = "Outline" }, profile)
-	local badgeText = label(badge, { Text = "Lifetime", TextSize = 9, Fg = "Text", X = 6, RowH = 14 })
-	badgeText:GetPropertyChangedSignal("TextBounds"):Connect(function()
-		badge.Size = Offset(math.ceil(badgeText.TextBounds.X) + 12, 14)
-	end)
+	win.ProfileHandle = label(profile, {
+		Text = "@" .. Players.LocalPlayer.Name, TextSize = 10, Fg = "InactiveText", TextTransparency = 0.25,
+		X = 44, Y = 24, RowH = 12, W = Metrics.SidebarW - Metrics.Pad * 2 - 46, Truncate = Enum.TextTruncate.AtEnd,
+	})
+	win.FooterLine2 = new("Frame", { Bg = "Outline", Position = Offset(0, 50), Size = Dim2(1, 0, 0, 1) }, profile)
+	win.VersionLabel = label(profile, {
+		Text = options.Build or "release", TextSize = 10, Fg = "InactiveText", TextTransparency = 0.25,
+		X = 2, Y = 56, RowH = 12, W = Metrics.SidebarW - Metrics.Pad * 2 - 4, Truncate = Enum.TextTruncate.AtEnd,
+	})
+	-- Nick and handle follow both stealth mode and the collapsed sidebar.
+	function win.ApplyProfileText()
+		setText(win.ProfileName, win.Anonymous and "angel666" or Players.LocalPlayer.DisplayName)
+		setText(win.ProfileHandle, "@" .. Players.LocalPlayer.Name)
+		win.ProfileName.Visible = not win.SidebarCollapsed
+		win.ProfileHandle.Visible = not win.SidebarCollapsed and not win.Anonymous
+	end
 
-	new("Frame", { Bg = "Outline", Position = Offset(Metrics.SidebarW, 0), Size = Dim2(0, 1, 1, 0) }, root)
+	win.SidebarLine = new("Frame", { Bg = "Outline", Position = Offset(Metrics.SidebarW, 0), Size = Dim2(0, 1, 1, 0) }, root)
 	local content = new("Frame", { Bg = "Tab", Position = Offset(Metrics.ContentX, 0), Size = Dim2(1, -Metrics.ContentX, 1, 0), Radius = Metrics.WindowRadius }, root)
+	win.Content = content
 	new("Frame", { Name = "CornerPatch", Bg = "Tab", Size = Dim2(0, 12, 1, 0) }, content)
 	-- The header strip keeps the corner icons clear of the page content.
 	win.Pages = new("Frame", {
@@ -3478,6 +3550,7 @@ function Angel.new(options)
 	win:_buildKeybindMenu()
 	win:_buildPicker()
 	win:_buildSearch()
+	win:_buildUnloadMenu()
 	win:BuildSettings()
 	if options.Resizable ~= false then win:_buildResize() end
 	win:_placeOverlays()
