@@ -3,6 +3,7 @@ local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local HttpService = game:GetService("HttpService")
 local ContentProvider = game:GetService("ContentProvider")
+local SoundService = game:GetService("SoundService")
 local Vec2, Dim2 = Vector2.new, UDim2.new
 local Offset = UDim2.fromOffset
 local RGB = Color3.fromRGB
@@ -15,7 +16,7 @@ local Metrics = {
 	WindowW = 780, WindowH = 560, MinWindowW = 560, MinWindowH = 470, SidebarW = 181, ContentX = 182, ColumnW = 284, CollapseWidth = 640, SidebarWMin = 47,
 	TabW = 157, TabH = 32, TabPitch = 36, CategoryToTab = 27, TabToCategory = 27, CategoryPitch = 22, FirstCategory = 58,
 	Row = 18, HeaderH = 26, HeaderDescH = 46, ProfileH = 54, HeaderY = 46, ContentFooterH = 28, SidebarHeaderH = 46,
-	SubBarH = 34,
+	SubTabH = 24, SubTabPitch = 26, SubTabIndent = 22,
 	DividerH = 9, SliderH = 38, DropdownH = 52, InputH = 30, ButtonH = 32, ListRowH = 26,
 	ToggleW = 32, ToggleH = 18, ToggleKnob = 12, Knob = 13, PickerKnob = 10, TrackH = 11, TrackY = 27, TrackInset = 6,
 	ChipH = 18, ValueChipH = 19, Swatch = 16, ChipGap = 2,
@@ -1412,9 +1413,8 @@ end
 
 function Column:ClampScroll()
 	-- Uses the window's own height so it's right on the same frame as a resize.
-	-- The tab header strip, the content footer and any sub-tab strip are the real viewport insets.
-	local inset = Metrics.HeaderY + Metrics.ContentFooterH + (self.Tab.Host and Metrics.SubBarH or 0)
-	self.Target = math.clamp(self.Target, 0, math.max(0, self.ContentH - (self.Tab.Window.Height - inset)))
+	-- The tab header strip and the content footer are the real viewport insets.
+	self.Target = math.clamp(self.Target, 0, math.max(0, self.ContentH - (self.Tab.Window.Height - Metrics.HeaderY - Metrics.ContentFooterH)))
 end
 
 function Column:ScrollTo(y)
@@ -2342,14 +2342,13 @@ local function makeColumns(win, owner, page)
 	end
 end
 
--- Sub-tabs live in a strip at the top of a tab page and each owns a full two-column page.
+-- Sub-tabs are nested rows in the sidebar, shown only while their parent tab is selected.
+-- Each one still owns a full two-column page inside the parent tab's page.
 function Tab:Subtab(options)
 	if self.Host then return self.Host:Subtab(options) end
 	local win = self.Window
-	if not self.SubBar then
-		local bar = new("Frame", { Name = "Subtabs", Size = Dim2(1, 0, 0, Metrics.SubBarH) }, self.Page)
-		new("Frame", { Bg = "Outline", Position = Dim2(0, 0, 1, -1), Size = Dim2(1, 0, 0, 1) }, bar)
-		self.SubBar, self.Subtabs = bar, {}
+	if not self.Subtabs then self.Subtabs = {} end
+	if #self.Subtabs == 0 then
 		-- Plain tabs keep their columns directly on the page; once sub-tabs exist the pages take over.
 		for _, column in self.Columns do
 			column.Scroll.Visible = false
@@ -2357,95 +2356,69 @@ function Tab:Subtab(options)
 			column.FadeBottom.Visible = false
 		end
 	end
-	local bar = self.SubBar
 	local subtab = setmetatable({
-		Window = win, Host = self, Name = self.Name .. "/" .. options.Name,
+		Window = win, Host = self, Name = self.Name .. "/" .. options.Name, Index = #self.Subtabs + 1,
 		Label = options.Name, IconName = options.Icon or "cube", Description = options.Description or "",
 		Columns = {},
 	}, Tab)
-	subtab.Page = new("Frame", {
-		Name = options.Name, Position = Offset(0, Metrics.SubBarH), Size = Dim2(1, 0, 1, -Metrics.SubBarH), Visible = false,
-	}, self.Page)
-	makeColumns(win, subtab, subtab.Page)
 	table.insert(self.Subtabs, subtab)
+	subtab.Page = new("Frame", { Name = options.Name, Size = Dim2(1, 0, 1, 0), Visible = false }, self.Page)
+	makeColumns(win, subtab, subtab.Page)
 
-	local button = new("TextButton", {
-		Bg = "Inline", BackgroundTransparency = 1, Position = Offset(Metrics.Pad, floor((Metrics.SubBarH - 24) / 2)),
-		Size = Offset(60, 24), Radius = Metrics.PillRadius,
-	}, bar)
-	local stroke = new("UIStroke", { ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Thickness = 1, Transparency = 1 }, button)
-	bind(stroke, "Color", "Outline")
-	local color = function()
-		return (self.Active == subtab or subtab.Hovering) and Current.Text or Current.InactiveText
-	end
-	local icon = makeIcon(button, options.Icon or "cube", 14, color, "Inline", { Position = Offset(7, 5) })
-	local text = label(button, { Text = options.Name, TextSize = 12, X = 26, RowH = 24, Fg = color })
-	subtab.Button, subtab.Icon, subtab.Text, subtab.Stroke = button, icon, text, stroke
-	local function width()
-		return math.ceil(text.TextBounds.X) + 26 + 9
-	end
-	function subtab.Paint()
-		local active = self.Active == subtab
-		animate(button, "BackgroundTransparency", active and 0 or (subtab.Hovering and 0.55 or 1), "Fast")
-		animate(stroke, "Transparency", active and 0 or 1, "Fast")
-		icon.Update()
-		refresh(text)
-	end
-	hoverable(button, function() subtab.Hovering = true; subtab.Paint() end, function() subtab.Hovering = false; subtab.Paint() end)
-	button.MouseButton1Click:Connect(function() self:SelectSubtab(subtab) end)
-	addTooltip(win, button, options.Tooltip or options.Description)
-	local function layout()
-		local x = Metrics.Pad
-		for _, item in self.Subtabs do
-			item.Button.Position = Offset(x, floor((Metrics.SubBarH - 24) / 2))
-			item.Button.Size = Offset(item.Width, 24)
-			x += item.Width + Metrics.Gap
+	if self.Button then
+		local rowH = Metrics.SubTabH
+		local button = new("TextButton", {
+			Bg = "Inline", BackgroundTransparency = 1,
+			Position = Offset(win.TabX + Metrics.SubTabIndent, self.Y + Metrics.TabH + 2),
+			Size = Offset(win.TabW - Metrics.SubTabIndent, rowH), Radius = Metrics.PillRadius, Visible = false, ZIndex = 2,
+		}, win.Sidebar)
+		local stroke = new("UIStroke", { ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Thickness = 1, Transparency = 1 }, button)
+		bind(stroke, "Color", "Outline")
+		local color = function()
+			return (self.Active == subtab or subtab.Hovering) and Current.Text or Current.InactiveText
 		end
+		local icon = makeIcon(button, options.Icon or "cube", 12, color, "Inline", { Position = Offset(8, floor((rowH - 12) / 2)) })
+		local text = label(button, { Text = options.Name, TextSize = 12, X = 24, RowH = rowH, Fg = color, Right = 8, Truncate = Enum.TextTruncate.AtEnd })
+		subtab.Button, subtab.Icon, subtab.Text, subtab.Stroke = button, icon, text, stroke
+		function subtab.Paint()
+			local active = self.Active == subtab
+			animate(button, "BackgroundTransparency", active and 0 or (subtab.Hovering and 0.55 or 1), "Fast")
+			animate(stroke, "Transparency", active and 0 or 1, "Fast")
+			icon.Update()
+			refresh(text)
+		end
+		hoverable(button, function() subtab.Hovering = true; subtab.Paint() end, function() subtab.Hovering = false; subtab.Paint() end)
+		button.MouseButton1Click:Connect(function() self:SelectSubtab(subtab) end)
+		addTooltip(win, button, options.Tooltip or options.Description, true)
 	end
-	subtab.Width = width()
-	text:GetPropertyChangedSignal("TextBounds"):Connect(function()
-		subtab.Width = width()
-		layout()
-	end)
-	layout()
+	win:_layoutSidebar(true)
 	if not self.Active then self:SelectSubtab(subtab) end
 	return subtab
 end
 
 function Tab:SelectSubtab(subtab)
 	if self.Host then return self.Host:SelectSubtab(subtab) end
-	if self.Active == subtab then return end
+	if not subtab or subtab.Host ~= self or self.Active == subtab then return end
 	local previous = self.Active
 	self.Active = subtab
 	if previous then
 		previous.Page.Visible = false
-		previous.Paint()
+		if previous.Paint then previous.Paint() end
 	end
 	subtab.Page.Visible = true
-	subtab.Paint()
+	if subtab.Paint then subtab.Paint() end
 end
 
 function Tab:Section(options)
 	local win = self.Window
 	local column = self.Columns[options.Side or 1]
-	local headerH = options.Description and Metrics.HeaderDescH or Metrics.HeaderH
+	local headerH = Metrics.HeaderH
 	local root = new("Frame", { Name = options.Name, Size = Dim2(1, 0, 0, headerH) }, column.Scroll)
 	local header = new("TextButton", { Size = Dim2(1, 0, 0, headerH - 8) }, root)
 	local hovering = false
 	local titleColor = function() return hovering and Current.Text or Current.InactiveText end
 	local icon = makeIcon(header, options.Icon or "cube", 16, titleColor, "Tab")
 	local title = label(header, { Text = options.Name, X = 27, Fg = titleColor, Truncate = Enum.TextTruncate.AtEnd })
-	local desc
-	if options.Description then
-		-- The description wraps instead of ending in an ellipsis, and the header grows to fit it.
-		desc = label(header, {
-			Fg = "InactiveText", Text = options.Description, TextSize = 11, RowH = 14, Y = 18, Right = 2, TextWrapped = true,
-		})
-		desc.AutomaticSize = Enum.AutomaticSize.Y
-		headerH = 18 + math.max(14, math.ceil(desc.TextBounds.Y)) + 14
-		root.Size = Dim2(1, 0, 0, headerH)
-		header.Size = Dim2(1, 0, 0, headerH - 8)
-	end
 	local section
 	local card = new("Frame", {
 		Bg = "Inline", Active = true, Position = Offset(1, headerH + 1), Size = Dim2(1, -2, 0, 0),
@@ -2461,18 +2434,7 @@ function Tab:Section(options)
 	}, Section)
 	table.insert(column.Sections, section)
 	table.insert(win.Sections, section)
-	if desc then
-		-- Wrapped text can settle a frame later (or re-wrap on resize); keep the header in step.
-		desc:GetPropertyChangedSignal("TextBounds"):Connect(function()
-			local newH = 18 + math.max(14, math.ceil(desc.TextBounds.Y)) + 14
-			if newH == section.HeaderH then return end
-			section.HeaderH = newH
-			root.Size = Dim2(1, 0, 0, newH)
-			header.Size = Dim2(1, 0, 0, newH - 8)
-			card.Position = Offset(1, newH + 1)
-			section:Layout(false)
-		end)
-	end
+	-- Descriptions stay out of the list; hovering the section header shows them in a tooltip.
 	addTooltip(win, header, options.Tooltip or options.Description)
 	hoverable(header, function() hovering = true; icon.Update(); refresh(title) end, function() hovering = false; icon.Update(); refresh(title) end)
 	header.MouseButton1Down:Connect(function() section:_beginDrag() end)
@@ -2497,18 +2459,78 @@ local function guiParent(screen)
 	end
 end
 
--- The strip above the pages mirrors the active tab: icon and name, right up to the
--- three corner buttons.
+-- The strip above the pages mirrors the active tab: icon, name and description, right
+-- up to the three corner buttons.
 function Window:_setTabHeader(tab)
 	local header = self.TabHeader
 	if not header then return end
 	if self.TabHeaderIcon then self.TabHeaderIcon.Root:Destroy() end
 	local iconName = tab and tab.IconName or "cube"
 	self.TabHeaderIcon = makeIcon(header, iconName, 16, "Accent", "Tab", { Position = Offset(Metrics.Pad + 4, 15), ZIndex = 2 })
-	-- The header only carries the icon and name; descriptions are shown when hovering the
-	-- tab in the sidebar, so the title is always centred on the header's middle line.
+	local description = tab and tab.Description or ""
 	setText(self.TabHeaderTitle, tab and tab.Name or "")
-	self.TabHeaderTitle.Position = Offset(Metrics.Pad + 28, 14 + capOffset(18, 14))
+	-- With no description the title alone is centred on the header's middle line.
+	self.TabHeaderTitle.Position = Offset(Metrics.Pad + 28, (description ~= "" and 8 or 14) + capOffset(18, 14))
+	setText(self.TabHeaderDesc, description)
+end
+
+-- Sidebar rows stay stacked in creation order. Sub-tabs of the selected tab open under
+-- it and push every row below down; switching tabs folds the old group away again.
+function Window:_layoutSidebar(animated)
+	local offset = 0
+	local open = (not self.SidebarCollapsed) and self.CurrentTab or nil
+	local bottom = Metrics.FirstCategory
+	local baseBottom, maxExtra = Metrics.FirstCategory, 0
+	for _, entry in self.SidebarEntries do
+		if entry.Kind == "Category" then
+			local y = entry.BaseY + offset
+			entry.Y = y
+			place(entry.Label, "Position", Offset(Metrics.Pad, y), animated, "Smooth")
+			if y + 12 > bottom then bottom = y + 12 end
+			if entry.BaseY + 12 > baseBottom then baseBottom = entry.BaseY + 12 end
+		else
+			local tab = entry.Tab
+			local top = entry.BaseY + offset
+			tab.Y = top
+			if entry.BaseY + Metrics.TabH > baseBottom then baseBottom = entry.BaseY + Metrics.TabH end
+			if tab.Button then
+				place(tab.Button, "Position", Offset(self.TabX, top), animated, "Smooth")
+			end
+			if tab.Subtabs and #tab.Subtabs > 0 then
+				local expanded = tab == open
+				for _, sub in tab.Subtabs do
+					if sub.Button then
+						if expanded then
+							local sy = top + Metrics.TabH + 2 + (sub.Index - 1) * Metrics.SubTabPitch
+							local target = Offset(self.TabX + Metrics.SubTabIndent, sy)
+							sub.Y = sy
+							sub.Button.Size = Offset(self.TabW - Metrics.SubTabIndent, Metrics.SubTabH)
+							if not sub.Button.Visible then
+								sub.Button.Position = target
+								sub.Button.Visible = true
+							else
+								place(sub.Button, "Position", target, animated, "Smooth")
+							end
+						else
+							sub.Button.Visible = false
+						end
+					end
+				end
+				local count = #tab.Subtabs
+				local extra = count * Metrics.SubTabPitch
+				if extra > maxExtra then maxExtra = extra end
+				if expanded then
+					offset += extra
+					local last = top + Metrics.TabH + 2 + (count - 1) * Metrics.SubTabPitch + Metrics.SubTabH
+					if last > bottom then bottom = last end
+				end
+			end
+			if top + Metrics.TabH > bottom then bottom = top + Metrics.TabH end
+		end
+	end
+	self.SidebarBottom = bottom
+	-- Reserve room for the tallest sub-tab group so opening one never covers the profile footer.
+	self.SidebarWorstBottom = baseBottom + maxExtra
 end
 
 function Window:Category(name)
@@ -2521,9 +2543,11 @@ function Window:Category(name)
 	end
 	local text = label(self.Sidebar, { Fg = "InactiveText", Text = name, TextSize = 9, X = Metrics.Pad, RowH = 12, Y = y - 6, Right = Metrics.Pad, Truncate = Enum.TextTruncate.AtEnd })
 	table.insert(self.CategoryLabels, text)
+	table.insert(self.SidebarEntries, { Kind = "Category", Label = text, BaseY = text.Position.Y.Offset })
 	self.SidebarY = y
 	self.SidebarHasTabs = false
 	self.SidebarAfterCategory = true
+	self:_layoutSidebar(false)
 end
 
 function Window:Tab(options)
@@ -2541,7 +2565,7 @@ function Window:Tab(options)
 
 	local tab = setmetatable({
 		Window = self, Name = options.Name, Y = y - Metrics.TabH / 2, Hidden = hidden,
-		IconName = options.Icon or "cube", Description = options.Description or "",
+		IconName = options.Icon or "cube", Description = options.Description or "", Subtabs = {},
 	}, Tab)
 	if not tab.Hidden then
 		-- Honour the current sidebar state so a window created narrow (or collapsed early)
@@ -2561,6 +2585,8 @@ function Window:Tab(options)
 		addTooltip(self, button, options.Tooltip or options.Description, true)
 		hoverable(button, function() tab.Hovering = true; tab.Paint() end, function() tab.Hovering = false; tab.Paint() end)
 		button.MouseButton1Click:Connect(function() self:SelectTab(tab) end)
+		table.insert(self.SidebarEntries, { Kind = "Tab", Tab = tab, BaseY = tab.Y })
+		self:_layoutSidebar(false)
 	end
 
 	tab.Page = new("Frame", { Name = options.Name, Size = Dim2(1, 0, 1, 0), Visible = false }, self.Pages)
@@ -2586,7 +2612,16 @@ function Window:_hideTabButton(tab)
 		tab.Button, tab.Label, tab.Icon = nil, nil, nil
 	end
 	tab.Hidden = true
+	local removed = false
+	for index, entry in self.SidebarEntries do
+		if entry.Tab == tab then
+			table.remove(self.SidebarEntries, index)
+			removed = true
+			break
+		end
+	end
 	if self.CurrentTab == tab then self.Indicator.Visible = false end
+	if removed then self:_layoutSidebar(false) end
 end
 
 function Window:SelectTab(tab, instant)
@@ -2601,6 +2636,8 @@ function Window:SelectTab(tab, instant)
 	end
 	tab.Page.Visible = true
 	tab.Paint()
+	-- Switching tabs opens this tab's sub-tabs and folds the previous group away.
+	self:_layoutSidebar(not instant)
 	-- The indicator only makes sense for tabs that live in the sidebar.
 	if tab.Button then
 		self.Indicator.Visible = true
@@ -2656,8 +2693,35 @@ function Window:SetHotkeyActive(object, active)
 	end
 end
 
+-- One soft built-in ping for toasts: brighter for confirmations, lower and gentler for warnings.
+function Window:_playNotifySound(warning)
+	if self.NotifySound == false then return end
+	if self.NotifySound == nil then
+		local ok, sound = pcall(function()
+			local inst = Instance.new("Sound")
+			inst.Name = "AngelNotify"
+			inst.SoundId = "rbxasset://sounds/electronicpingshort.wav"
+			inst.Volume = 0.35
+			inst.Parent = SoundService
+			return inst
+		end)
+		if not ok or not sound then
+			self.NotifySound = false
+			return
+		end
+		self.NotifySound = sound
+	end
+	local sound = self.NotifySound
+	pcall(function()
+		sound.PlaybackSpeed = warning and 0.82 or 1.18
+		sound.TimePosition = 0
+		sound:Play()
+	end)
+end
+
 function Window:Notify(options)
 	if type(options) == "string" then options = { Text = options } end
+	if options.Sound ~= false then self:_playNotifySound(options.Icon == "x") end
 	local frame = new("Frame", { Bg = "Background", Size = Offset(60, 28), Radius = Metrics.FloatRadius, Border = "Outline", Visible = false }, self.Notifications)
 	makeIcon(frame, options.Icon or "check", 14, "Text", "Background", { Position = Offset(8, 7) })
 	local text = label(frame, { Text = options.Text, TextSize = 12, X = 28, RowH = 28, W = 340, Truncate = Enum.TextTruncate.AtEnd })
@@ -2760,7 +2824,9 @@ end
 
 -- The tab list and search box must both fit, however many tabs were added.
 function Window:_minHeight()
-	local needed = math.ceil(self.SidebarY + Metrics.TabH / 2 + Metrics.Gap + Metrics.ProfileH + Metrics.Pad)
+	local bottom = math.max(self.SidebarBottom or 0, self.SidebarWorstBottom or 0)
+	if bottom <= 0 then bottom = self.SidebarY + Metrics.TabH / 2 end
+	local needed = math.ceil(bottom + Metrics.Gap + Metrics.ProfileH + Metrics.Pad)
 	return evenClamp(math.max(self.MinSize.Y, needed + needed % 2), 0, math.huge)
 end
 
@@ -2793,12 +2859,13 @@ function Window:SetSidebarCollapsed(collapsed, fromLayout)
 	if self.ApplyProfileText then self:ApplyProfileText() end
 	for _, tab in self.Tabs do
 		if tab.Button then
-			animate(tab.Button, "Position", Offset(tabX, tab.Y), "Smooth")
 			animate(tab.Button, "Size", Offset(tabW, Metrics.TabH), "Smooth")
 			if tab.Icon then animate(tab.Icon.Root, "Position", Offset(iconX, floor((Metrics.TabH - 16) / 2)), "Smooth") end
 			tab.Label.Visible = not collapsed
 		end
 	end
+	-- Collapsed sidebars have no room for nested rows; layout also slides tabs back into place.
+	self:_layoutSidebar(true)
 	if self.CurrentTab and self.CurrentTab.Button then
 		animate(self.Indicator, "Position", Offset(tabX + 1, self.CurrentTab.Y + 1), "Smooth")
 	end
@@ -3670,6 +3737,10 @@ function Window:DisableAll(silent)
 			object:Set(false, silent)
 		end
 	end
+	-- Settings-only toggles (hotkeys, watermark) are not saved in configs, so panic handles them here.
+	for _, toggle in self.PanicToggles do
+		if toggle.Value == true then toggle:Set(false, silent) end
+	end
 end
 
 function Window:DeleteConfig(name)
@@ -3802,6 +3873,14 @@ function Window:BuildSettings(tab)
 	local function createConfig(text)
 		local name = safeName(text, ConfigNameLimit)
 		if not name then self:Notify({ Text = "Enter a valid config name first.", Icon = "x" }); return false end
+		local exists = table.find(self:ListConfigs(), name) ~= nil
+		if not exists and typeof(isfile) == "function" then
+			exists = isfile(configPath(name))
+		end
+		if exists then
+			self:Notify({ Text = ('Configuration "%s" already exists.'):format(name), Icon = "x" })
+			return false
+		end
 		if not self:SaveConfig(name) then self:Notify({ Text = "Could not save that configuration.", Icon = "x" }); return false end
 		selected = name
 		listbox:Set(name, true)
@@ -3865,10 +3944,11 @@ function Window:BuildSettings(tab)
 		Description = "Blurs the game view behind the menu.",
 		Callback = function(value) self:SetBlur(value) end,
 	})
-	menu:Toggle({ Name = "Hotkey List", Default = false, NoSave = true, Description = "Show active keybinds on the left side of the screen.", Callback = function(value)
+	local hotkeysToggle = menu:Toggle({ Name = "Hotkey List", Default = false, NoSave = true, Description = "Show active keybinds on the left side of the screen.", Callback = function(value)
 		self.HotkeysOn = value
 		self.Hotkeys.Visible = value
 	end })
+	table.insert(self.PanicToggles, hotkeysToggle)
 	menu:Toggle({ Name = "Hide Nickname", Default = false, NoSave = true, NoPanic = true, Description = "Replaces your Roblox name with angel666 (@angel666).", Callback = function(value)
 		self.Anonymous = value
 		if self.ApplyProfileText then self:ApplyProfileText() end
@@ -3889,10 +3969,11 @@ function Window:BuildSettings(tab)
 
 	-- Watermark: only the visibility switch lives here; its elements are in the right-click menu.
 	local watermark = tab:Section({ Name = "Watermark", Icon = "cube", Side = 2, Description = "Small info bar shown at the bottom of the screen." })
-	watermark:Toggle({ Name = "Show", Default = false, NoSave = true, Description = "Display the watermark on screen. Right-click the watermark itself to choose its elements.", Callback = function(value)
+	local watermarkToggle = watermark:Toggle({ Name = "Show", Default = false, NoSave = true, Description = "Display the watermark on screen. Right-click the watermark itself to choose its elements.", Callback = function(value)
 		self.WatermarkOn = value
 		self.Watermark.Visible = value
 	end })
+	table.insert(self.PanicToggles, watermarkToggle)
 	return tab
 end
 
@@ -4055,6 +4136,7 @@ function Window:Destroy()
 	table.clear(self.Rainbows)
 	table.clear(self.TooltipOwners)
 	if self.BlurEffect then pcall(self.BlurEffect.Destroy, self.BlurEffect) end
+	if self.NotifySound then pcall(function() self.NotifySound:Destroy() end) end
 	table.clear(self.GlassTargets)
 	table.clear(Bound)
 	table.clear(ByKey)
@@ -4088,6 +4170,7 @@ function Angel.new(options)
 		ResizeJobs = {}, ResizeHandles = {},
 		Title = options.Title or "Angel", Tabs = {}, Sections = {}, Columns = {}, Index = {}, Binds = {}, Colors = {}, Rainbows = {}, Flags = {},
 		HotkeyEntries = {}, HotkeyOrder = {}, NotifyStack = {}, Connections = {}, Jobs = {}, Moved = {}, FlagOwners = {}, CategoryLabels = {},
+		SidebarEntries = {}, SidebarBottom = Metrics.FirstCategory, PanicToggles = {},
 		TooltipOwners = {}, Glass = false, BlurOn = false, GlassTargets = {},
 		SidebarY = Metrics.FirstCategory, SidebarHasTabs = false, SidebarAfterCategory = false,
 		Visible = true, MenuKey = options.MenuKey or Enum.KeyCode.RightShift,
@@ -4226,6 +4309,8 @@ function Angel.new(options)
 	win.TabHeader = new("Frame", { Name = "TabHeader", Bg = "Tab", Size = Dim2(1, 0, 0, Metrics.HeaderY), ZIndex = 3 }, content)
 	glassable(win, win.TabHeader, 0.22)
 	win.TabHeaderTitle = label(win.TabHeader, { Text = "", TextSize = 14, Weight = Enum.FontWeight.SemiBold, X = Metrics.Pad + 28, Y = 8, RowH = 18, Right = 104, ZIndex = 2, Truncate = Enum.TextTruncate.AtEnd })
+	-- The tab description stays in the header; items inside a tab only show theirs on hover.
+	win.TabHeaderDesc = label(win.TabHeader, { Fg = "InactiveText", Text = "", TextSize = 11, X = Metrics.Pad + 28, Y = 24, RowH = 14, Right = 104, ZIndex = 2, Truncate = Enum.TextTruncate.AtEnd })
 	new("Frame", { Name = "HeaderLine", Bg = "Outline", Position = Dim2(0, 0, 1, -1), Size = Dim2(1, 0, 0, 1), ZIndex = 3 }, win.TabHeader)
 	-- The header strip keeps the corner icons clear of the page content; the footer carries the version.
 	win.Pages = new("Frame", {
