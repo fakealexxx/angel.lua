@@ -2569,9 +2569,13 @@ function Window:_buildKeybindMenu()
 	local pill = new("Frame", { Bg = "Accent", Size = Offset(half - 2, rowH - 2), Position = Offset(pad + half + gap + 1, pad + 1), Radius = Metrics.Radius, Border = "Outline" }, body)
 	addGradient(pill)
 	local onToggle = new("TextButton", { Position = Offset(pad, pad), Size = Offset(half, rowH), ZIndex = 2 }, body)
-	centeredLabel(onToggle, half, { Text = "On Toggle", RowH = rowH })
+	local onToggleText = centeredLabel(onToggle, half, { Text = "On Toggle", RowH = rowH, Fg = function()
+		return menu.Target and menu.Target.Mode == "Toggle" and RGB(0, 0, 0) or Current.InactiveText
+	end })
 	local onHold = new("TextButton", { Position = Offset(pad + half + gap, pad), Size = Offset(half, rowH), ZIndex = 2 }, body)
-	centeredLabel(onHold, half, { Text = "On Hold", RowH = rowH })
+	local onHoldText = centeredLabel(onHold, half, { Text = "On Hold", RowH = rowH, Fg = function()
+		return menu.Target and menu.Target.Mode == "Hold" and RGB(0, 0, 0) or Current.InactiveText
+	end })
 	local reset = new("TextButton", { Position = Offset(pad + 1, pad + rowH + gap + 1), Size = Offset(inner - 2, rowH - 2), Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0 }, body)
 	interactive(reset, "Element")
 	addGradient(reset)
@@ -2587,6 +2591,9 @@ function Window:_buildKeybindMenu()
 		if not target then return end
 		local x = target.Mode == "Hold" and pad + half + gap or pad
 		place(pill, "Position", Offset(x + 1, pad + 1), animated, "Knob")
+		-- The option under the white pill switches to black, the rest stay grey.
+		refresh(onToggleText)
+		refresh(onHoldText)
 	end
 	onToggle.MouseButton1Click:Connect(function()
 		if menu.Target then menu.Target.Mode = "Toggle"; menu.Paint(true) end
@@ -3202,8 +3209,7 @@ function Window:_buildWatermark(options)
 			local part = { Kind = kind }
 			part.Label = label(frame, {
 				Text = textOf(kind), RowH = 28, W = 10,
-				TextSize = kind == "Script" and 12 or 11,
-				Weight = Enum.FontWeight.SemiBold,
+				TextSize = 12, Weight = Enum.FontWeight.SemiBold,
 			})
 			part.Label:GetPropertyChangedSignal("TextBounds"):Connect(layout)
 			if index < #order then
@@ -3323,9 +3329,21 @@ function Angel.new(options)
 
 	local sidebar = new("Frame", { Size = Dim2(0, Metrics.SidebarW, 1, 0) }, root)
 	win.Sidebar = sidebar
-	label(sidebar, { Text = win.Title, TextSize = 16, Weight = Enum.FontWeight.SemiBold, X = Metrics.Pad + 2, Y = 11, RowH = 28, W = Metrics.SidebarW - Metrics.Pad * 2 - 4 })
-	-- Build version from the script options, quiet and out of the way.
-	label(sidebar, { Text = options.Build or "release", TextSize = 10, Fg = "InactiveText", TextTransparency = 0.25, X = Metrics.Pad + 2, Y = 42, RowH = 14, W = Metrics.SidebarW - Metrics.Pad * 2 - 4, Truncate = Enum.TextTruncate.AtEnd })
+	local title = label(sidebar, { Text = win.Title, TextSize = 16, Weight = Enum.FontWeight.SemiBold, X = Metrics.Pad + 2, Y = 11, RowH = 28, W = Metrics.SidebarW - Metrics.Pad * 2 - 4 })
+	-- The build version trails the title in quiet grey, on the same line.
+	local buildLabel = label(sidebar, {
+		Text = options.Build or "release", TextSize = 11, Fg = "InactiveText", TextTransparency = 0.25,
+		Y = 11, RowH = 28, Truncate = Enum.TextTruncate.AtEnd,
+	})
+	local function placeBuild()
+		local x = Metrics.Pad + 2 + math.ceil(title.TextBounds.X) + 6
+		local maxWidth = Metrics.SidebarW - Metrics.Pad - x
+		buildLabel.Visible = maxWidth >= 24
+		buildLabel.Position = Offset(x, buildLabel.Position.Y.Offset)
+		buildLabel.Size = Offset(math.max(maxWidth, 0), 28)
+	end
+	title:GetPropertyChangedSignal("TextBounds"):Connect(placeBuild)
+	placeBuild()
 	win.Indicator = new("Frame", { Bg = "Inline", Size = Offset(Metrics.TabW - 2, Metrics.TabH - 2), Radius = Metrics.PillRadius, Border = "Outline", Visible = false }, sidebar)
 
 	-- Profile block pinned to the sidebar's bottom edge: avatar, display name and a Lifetime badge.
@@ -3412,7 +3430,7 @@ function Angel.new(options)
 	-- Corner controls: bare icons for search, settings and config save.
 	local function cornerButton(xOff, iconName, onClick)
 		local button = new("TextButton", {
-			Position = Dim2(1, -Metrics.Pad - xOff, 0, Metrics.Pad - 2), AnchorPoint = Vec2(1, 0),
+			Position = Dim2(1, -Metrics.Pad - xOff, 0, Metrics.Pad - 4), AnchorPoint = Vec2(1, 0),
 			Size = Offset(24, 24), Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0, Bg = "Background", ZIndex = 6,
 		}, root)
 		interactive(button, "Background", "HoveredElement")
