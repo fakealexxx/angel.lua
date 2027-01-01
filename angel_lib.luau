@@ -13,7 +13,7 @@ local Metrics = {
 	Pad = 10, Gap = 6, SectionGap = 10,
 	Radius = 3, SmallRadius = 2, CardRadius = 4, PillRadius = 5, PopupRadius = 5, FloatRadius = 6, WindowRadius = 6,
 	WindowW = 660, WindowH = 520, MinWindowW = 580, MinWindowH = 430, SidebarW = 171, ContentX = 172, ColumnW = 229,
-	TabW = 150, TabH = 32, TabPitch = 36, CategoryToTab = 27, TabToCategory = 27, FirstCategory = 58,
+	TabW = 150, TabH = 32, TabPitch = 36, CategoryToTab = 27, TabToCategory = 27, FirstCategory = 52,
 	Row = 18, HeaderH = 26, HeaderDescH = 46, ProfileH = 52, HeaderY = 40,
 	DividerH = 9, SliderH = 38, DropdownH = 52, InputH = 30, ButtonH = 32, ListRowH = 26,
 	ToggleW = 32, ToggleH = 18, ToggleKnob = 12, Knob = 13, PickerKnob = 10, TrackH = 11, TrackY = 27, TrackInset = 6,
@@ -2201,11 +2201,18 @@ function Window:Category(name)
 end
 
 function Window:Tab(options)
-	local y = self.SidebarY + (self.SidebarAfterCategory and Metrics.CategoryToTab or Metrics.TabPitch)
-	self.SidebarAfterCategory, self.SidebarHasTabs = false, true
-	self.SidebarY = y
+	-- Hidden tabs (built-in settings) take no space in the sidebar and shift nothing.
+	local hidden = options.Hidden == true
+	-- A script-made "Settings" tab folds away: the real settings live on the hidden page.
+	if not hidden and self.SettingsTab and options.Name == "Settings" then hidden = true end
+	local y = self.SidebarY
+	if not hidden then
+		y = self.SidebarY + (self.SidebarAfterCategory and Metrics.CategoryToTab or Metrics.TabPitch)
+		self.SidebarAfterCategory, self.SidebarHasTabs = false, true
+		self.SidebarY = y
+	end
 
-	local tab = setmetatable({ Window = self, Name = options.Name, Y = y - Metrics.TabH / 2, Hidden = options.Hidden == true }, Tab)
+	local tab = setmetatable({ Window = self, Name = options.Name, Y = y - Metrics.TabH / 2, Hidden = hidden }, Tab)
 	if not tab.Hidden then
 		local button = new("TextButton", { Position = Offset(Metrics.Pad, tab.Y), Size = Offset(Metrics.TabW, Metrics.TabH), ZIndex = 2 }, self.Sidebar)
 		tab.Button = button
