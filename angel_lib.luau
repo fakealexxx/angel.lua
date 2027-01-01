@@ -12,12 +12,12 @@ local FULL = 99
 local Metrics = {
 	Pad = 10, Gap = 6, SectionGap = 10,
 	Radius = 3, SmallRadius = 2, CardRadius = 4, PillRadius = 5, PopupRadius = 5, FloatRadius = 6, WindowRadius = 6,
-	WindowW = 586, WindowH = 466, MinWindowW = 520, MinWindowH = 380, SidebarW = 141, ContentX = 142, ColumnW = 207,
-	TabW = 121, TabH = 28, TabPitch = 32, CategoryToTab = 25, TabToCategory = 25, FirstCategory = 56,
-	Row = 16, HeaderH = 24, HeaderDescH = 40, ProfileH = 46, HeaderY = 38,
-	DividerH = 9, SliderH = 33, DropdownH = 47, InputH = 26, ButtonH = 28, ListRowH = 24,
-	ToggleW = 28, ToggleH = 16, ToggleKnob = 10, Knob = 11, PickerKnob = 8, TrackH = 9, TrackY = 24, TrackInset = 5,
-	ChipH = 16, ValueChipH = 17, Swatch = 14, ChipGap = 2,
+	WindowW = 660, WindowH = 520, MinWindowW = 580, MinWindowH = 430, SidebarW = 171, ContentX = 172, ColumnW = 229,
+	TabW = 150, TabH = 32, TabPitch = 36, CategoryToTab = 27, TabToCategory = 27, FirstCategory = 60,
+	Row = 18, HeaderH = 26, HeaderDescH = 46, ProfileH = 52, HeaderY = 40,
+	DividerH = 9, SliderH = 38, DropdownH = 52, InputH = 30, ButtonH = 32, ListRowH = 26,
+	ToggleW = 32, ToggleH = 18, ToggleKnob = 12, Knob = 13, PickerKnob = 10, TrackH = 11, TrackY = 27, TrackInset = 6,
+	ChipH = 18, ValueChipH = 19, Swatch = 16, ChipGap = 2,
 }
 
 local Themes = {
@@ -2414,7 +2414,7 @@ function Window:_clamped(target, x, y)
 end
 
 function Window:_modalPosition(offsetY)
-	return Offset(floor((self.Width - 420) / 2), floor((self.Height - 340) / 2) + offsetY)
+	return Offset(floor((self.Width - 460) / 2), floor((self.Height - 380) / 2) + offsetY)
 end
 
 -- Sizes stay even so a centre anchor still lands on whole pixels.
@@ -2561,7 +2561,7 @@ end
 
 function Window:_buildKeybindMenu()
 	local pad, gap, rowH = Metrics.Pad, Metrics.Gap, Metrics.InputH
-	local width = 202
+	local width = 220
 	local inner = width - pad * 2
 	local half = (inner - gap) / 2
 	local frame, body, controls = self:_popupFrame(width, pad * 2 + rowH * 2 + gap)
@@ -2603,8 +2603,8 @@ end
 
 function Window:_buildPicker()
 	local pad = Metrics.Pad
-	local width = 216
-	local svW, svH, barW = width - pad * 3 - 12, 168, 12
+	local width = 232
+	local svW, svH, barW = width - pad * 3 - 12, 184, 14
 	local alphaY = pad + svH + pad
 	local frame, body, controls = self:_popupFrame(width, alphaY + barW + pad)
 	local picker = { Frame = frame, Fader = newFader(frame), Target = nil, H = 0, S = 0, V = 1, Alpha = 0, Dragging = false }
@@ -2712,7 +2712,7 @@ function Window:_buildPicker()
 end
 
 function Window:_buildSearch()
-	local width, height, pad = 420, 340, Metrics.Pad
+	local width, height, pad = 460, 380, Metrics.Pad
 	local overlay = new("TextButton", {
 		BackgroundTransparency = 0.45, BackgroundColor3 = Color3.new(0, 0, 0), Size = Dim2(1, 0, 1, 0), Visible = false,
 		ZIndex = 20, Radius = Metrics.WindowRadius,
@@ -3043,6 +3043,8 @@ function Window:QuickSave()
 end
 
 function Window:BuildSettings(tab)
+	-- Settings build themselves when the window is created; repeat calls just return the tab.
+	if self.SettingsTab then return self.SettingsTab end
 	-- Without a tab, settings live on a hidden page opened from the corner gear icon.
 	if not tab then
 		tab = self:Tab({ Name = "Settings", Icon = "settings", Hidden = true })
@@ -3109,7 +3111,16 @@ function Window:BuildSettings(tab)
 	local menu = tab:Section({ Name = "Menu", Icon = "cube", Side = 2 })
 	local menuBind = menu:Keybind({ Name = "Menu Key", Default = self.MenuKey, NoSave = true })
 	menuBind.OnKeyChanged = function() self.MenuKey = menuBind.Key end
-	menu:Toggle({ Name = "Hotkey List", Default = true, NoSave = true, Callback = function(value) self.Hotkeys.Visible = value end })
+	menu:Toggle({ Name = "Hotkey List", Default = false, NoSave = true, Callback = function(value)
+		self.HotkeysOn = value
+		self.Hotkeys.Visible = value
+	end })
+	menu:Toggle({ Name = "Hide Nickname", Default = false, NoSave = true, Callback = function(value)
+		self.Anonymous = value
+		setText(self.ProfileName, value and "angel666" or Players.LocalPlayer.DisplayName)
+		if self.ApplyProfile then self.ApplyProfile() end
+		if self.WatermarkRebuild then self.WatermarkRebuild() end
+	end })
 	menu:Toggle({ Name = "Lock Menu", Default = self.Locked, NoSave = true, Callback = function(value)
 		self.Locked = value
 		if self.ResizeGrip then self.ResizeGrip.Root.Visible = not value end
@@ -3118,7 +3129,10 @@ function Window:BuildSettings(tab)
 
 	-- Watermark parts: the script name always stays, everything else is picked from a list.
 	local watermark = tab:Section({ Name = "Watermark", Icon = "cube", Side = 2 })
-	watermark:Toggle({ Name = "Show", Default = true, NoSave = true, Callback = function(value) self.Watermark.Visible = value end })
+	watermark:Toggle({ Name = "Show", Default = false, NoSave = true, Callback = function(value)
+		self.WatermarkOn = value
+		self.Watermark.Visible = value
+	end })
 	local parts = { "Version", "FPS", "Ping", "Nick" }
 	local enabled = {}
 	for _, part in parts do
@@ -3139,6 +3153,7 @@ function Window:BuildSettings(tab)
 			if self:LoadConfig(saved) then self:Notify(('Autoloaded "%s".'):format(saved)) end
 		end)
 	end
+	return tab
 end
 
 function Window:_buildWatermark(options)
@@ -3153,7 +3168,7 @@ function Window:_buildWatermark(options)
 		if kind == "Version" then return options.Build or "release" end
 		if kind == "FPS" then return self.StatFPS .. " fps" end
 		if kind == "Ping" then return self.StatPing .. " ms" end
-		if kind == "Nick" then return string.format("%s (@%s)", player.DisplayName, player.Name) end
+		if kind == "Nick" then return self.Anonymous and "angel666" or string.format("%s (@%s)", player.DisplayName, player.Name) end
 		return options.Script or "angel.lua"
 	end
 
@@ -3279,10 +3294,15 @@ function Angel.new(options)
 		Visible = true, MenuKey = options.MenuKey or Enum.KeyCode.RightShift,
 		Locked = options.LockMenu ~= false,
 		LastPopupTime = 0, DropdownClosedAt = 0, IntroPlaying = false, StatFPS = 0, StatPing = 0,
+		WatermarkOn = false, HotkeysOn = false, Anonymous = false,
 	}, Window)
 	ensureLoop()
 	LastWindow, Focus = win, win
 	if globalEnv then globalEnv.__angel_lua_window = win end
+	-- Registered before the settings build, so the reset always runs before autoload.
+	task.defer(function()
+		if win.Screen.Parent ~= nil then win:DisableAll() end
+	end)
 
 	local screen = new("ScreenGui", { Name = "Angel", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 100 })
 	guiParent(screen)
@@ -3304,6 +3324,8 @@ function Angel.new(options)
 	local sidebar = new("Frame", { Size = Dim2(0, Metrics.SidebarW, 1, 0) }, root)
 	win.Sidebar = sidebar
 	label(sidebar, { Text = win.Title, TextSize = 16, Weight = Enum.FontWeight.SemiBold, X = Metrics.Pad + 2, Y = 11, RowH = 28, W = Metrics.SidebarW - Metrics.Pad * 2 - 4 })
+	-- Build version from the script options, quiet and out of the way.
+	label(sidebar, { Text = options.Build or "release", TextSize = 10, Fg = "InactiveText", TextTransparency = 0.25, X = Metrics.Pad + 2, Y = 42, RowH = 14, W = Metrics.SidebarW - Metrics.Pad * 2 - 4, Truncate = Enum.TextTruncate.AtEnd })
 	win.Indicator = new("Frame", { Bg = "Inline", Size = Offset(Metrics.TabW - 2, Metrics.TabH - 2), Radius = Metrics.PillRadius, Border = "Outline", Visible = false }, sidebar)
 
 	-- Profile block pinned to the sidebar's bottom edge: avatar, display name and a Lifetime badge.
@@ -3313,9 +3335,25 @@ function Angel.new(options)
 	}, sidebar)
 	-- Avatar: sources are tried in order until one actually loads; a procedural glyph is the last resort.
 	local player = Players.LocalPlayer
-	local avatar = new("ImageLabel", { Bg = "Inline", Position = Offset(0, 8), Size = Offset(30, 30), Radius = FULL, Border = "Outline" }, profile)
-	local avatarFallback = makeIcon(profile, "user", 16, "Text", "Inline", { Position = Offset(7, 15) })
-	avatarFallback.Root.Visible = false
+	local avatar = new("ImageLabel", { Position = Offset(0, 9), Size = Offset(34, 34), Radius = FULL, Border = "Outline", BackgroundTransparency = 0 }, profile)
+	-- Pure black in stealth mode, neutral otherwise.
+	bind(avatar, "BackgroundColor3", function() return win.Anonymous and RGB(0, 0, 0) or Current.Inline end)
+	local avatarFallback = makeIcon(profile, "user", 18, "Text", "Inline", { Position = Offset(8, 17) })
+	win.ProfileAvatar, win.AvatarFallback = avatar, avatarFallback
+	-- One place decides what the circle shows: real image, user glyph, or solid black in stealth mode.
+	function win.ApplyProfile()
+		if win.Anonymous then
+			avatar.ImageTransparency = 1
+			avatarFallback.Root.Visible = false
+		elseif win.ProfileAvatarLoaded then
+			avatar.ImageTransparency = 0
+			avatarFallback.Root.Visible = false
+		else
+			avatar.ImageTransparency = 1
+			avatarFallback.Root.Visible = true
+		end
+	end
+	win.ApplyProfile()
 	local avatarSources = {
 		function() return string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", player.UserId) end,
 		function() return Players:GetUserThumbnailAsync(player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size420x420) end,
@@ -3343,17 +3381,19 @@ function Angel.new(options)
 						loaded = status ~= Enum.AssetFetchStatus.Failure
 					end)
 				end)
-				if loaded then return end
+				if loaded then
+					win.ProfileAvatarLoaded = url
+					break
+				end
 			end
 		end
-		avatar.ImageTransparency = 1
-		avatarFallback.Root.Visible = true
+		win.ApplyProfile()
 	end)
-	label(profile, {
+	win.ProfileName = label(profile, {
 		Text = Players.LocalPlayer.DisplayName, TextSize = 12, Weight = Enum.FontWeight.SemiBold,
-		X = 40, Y = 5, RowH = 14, W = Metrics.SidebarW - Metrics.Pad * 2 - 42, Truncate = Enum.TextTruncate.AtEnd,
+		X = 44, Y = 6, RowH = 14, W = Metrics.SidebarW - Metrics.Pad * 2 - 46, Truncate = Enum.TextTruncate.AtEnd,
 	})
-	local badge = new("Frame", { Bg = "Inline", Position = Offset(40, 23), Size = Offset(54, 14), Radius = Metrics.PillRadius, Border = "Outline" }, profile)
+	local badge = new("Frame", { Bg = "Inline", Position = Offset(44, 26), Size = Offset(54, 14), Radius = Metrics.PillRadius, Border = "Outline" }, profile)
 	local badgeText = label(badge, { Text = "Lifetime", TextSize = 9, Fg = "Text", X = 6, RowH = 14 })
 	badgeText:GetPropertyChangedSignal("TextBounds"):Connect(function()
 		badge.Size = Offset(math.ceil(badgeText.TextBounds.X) + 12, 14)
@@ -3363,7 +3403,7 @@ function Angel.new(options)
 	local content = new("Frame", { Bg = "Tab", Position = Offset(Metrics.ContentX, 0), Size = Dim2(1, -Metrics.ContentX, 1, 0), Radius = Metrics.WindowRadius }, root)
 	new("Frame", { Name = "CornerPatch", Bg = "Tab", Size = Dim2(0, 12, 1, 0) }, content)
 	-- The header strip keeps the corner icons clear of the page content.
-	new("Frame", { Bg = "Outline", Position = Offset(0, 33), Size = Dim2(1, 0, 0, 1) }, content)
+	new("Frame", { Bg = "Outline", Position = Offset(0, 34), Size = Dim2(1, 0, 0, 1) }, content)
 	win.Pages = new("Frame", {
 		Name = "Pages", Position = Offset(0, Metrics.HeaderY), Size = Dim2(1, 0, 1, -Metrics.HeaderY - Metrics.Pad), ClipsDescendants = true,
 	}, content)
@@ -3372,11 +3412,11 @@ function Angel.new(options)
 	-- Corner controls: bare icons for search, settings and config save.
 	local function cornerButton(xOff, iconName, onClick)
 		local button = new("TextButton", {
-			Position = Dim2(1, -Metrics.Pad - xOff, 0, Metrics.Pad - 3), AnchorPoint = Vec2(1, 0),
-			Size = Offset(22, 22), Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0, Bg = "Background", ZIndex = 6,
+			Position = Dim2(1, -Metrics.Pad - xOff, 0, Metrics.Pad - 2), AnchorPoint = Vec2(1, 0),
+			Size = Offset(24, 24), Radius = Metrics.Radius, Border = "Outline", BackgroundTransparency = 0, Bg = "Background", ZIndex = 6,
 		}, root)
 		interactive(button, "Background", "HoveredElement")
-		makeIcon(button, iconName, 14, "InactiveText", "Background", { Position = Offset(4, 4) })
+		makeIcon(button, iconName, 16, "InactiveText", "Background", { Position = Offset(4, 4) })
 		button.MouseButton1Click:Connect(function() onClick(button) end)
 		return button
 	end
@@ -3410,6 +3450,7 @@ function Angel.new(options)
 	win:_buildKeybindMenu()
 	win:_buildPicker()
 	win:_buildSearch()
+	win:BuildSettings()
 	if options.Resizable ~= false then win:_buildResize() end
 	win:_placeOverlays()
 	table.insert(win.Connections, screen:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() win:_placeOverlays() end))
@@ -3531,8 +3572,8 @@ function Angel.new(options)
 
 	local function reveal()
 		win:SetVisible(true)
-		newFader(win.Watermark):Show()
-		newFader(win.Hotkeys):Show()
+		if win.WatermarkOn then newFader(win.Watermark):Show() end
+		if win.HotkeysOn then newFader(win.Hotkeys):Show() end
 	end
 
 	task.defer(function()
@@ -3594,11 +3635,6 @@ function Angel.new(options)
 			animate(line, "Size", Offset(0, 1), "Fast", { Done = finish })
 			animate(scale, "Scale", 0.97, "Fast", { Done = finish })
 		end)
-	end)
-
-	-- Functions stay off until a config is loaded; autoload (if configured) applies right after.
-	task.defer(function()
-		if win.Screen.Parent ~= nil then win:DisableAll() end
 	end)
 
 	return win
